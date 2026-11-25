@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXContainerItemProxy section */
+		10DD000B2ED600040000000B /* iOS test proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 105596832ED5FE3200CFAF33 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 10BB00062ED6000200000006;
+			remoteInfo = PiHoleControlsiOS;
+		};
 		105596992ED5FE3300CFAF33 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 105596832ED5FE3200CFAF33 /* Project object */;
@@ -24,6 +31,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		10DD00012ED6000400000001 /* PiHoleControlsiOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PiHoleControlsiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		1055968B2ED5FE3200CFAF33 /* PiHoleControls.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PiHoleControls.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		105596982ED5FE3300CFAF33 /* PiHoleControlsTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PiHoleControlsTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		105596A22ED5FE3300CFAF33 /* PiHoleControlsUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PiHoleControlsUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -48,6 +56,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		10DD00022ED6000400000002 /* PiHoleControlsiOSUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PiHoleControlsiOSUITests;
+			sourceTree = "<group>";
+		};
 		1055968D2ED5FE3200CFAF33 /* PiHoleControls */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -77,6 +90,12 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		10DD00042ED6000400000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		105596882ED5FE3200CFAF33 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -113,6 +132,7 @@
 			children = (
 				1055968D2ED5FE3200CFAF33 /* PiHoleControls */,
 				10BB00022ED6000200000002 /* PiHoleControlsiOS */,
+				10DD00022ED6000400000002 /* PiHoleControlsiOSUITests */,
 				1055969B2ED5FE3300CFAF33 /* PiHoleControlsTests */,
 				105596A52ED5FE3300CFAF33 /* PiHoleControlsUITests */,
 				1055968C2ED5FE3200CFAF33 /* Products */,
@@ -124,6 +144,7 @@
 			children = (
 				1055968B2ED5FE3200CFAF33 /* PiHoleControls.app */,
 				10BB00012ED6000200000001 /* PiHoleControlsiOS.app */,
+				10DD00012ED6000400000001 /* PiHoleControlsiOSUITests.xctest */,
 				105596982ED5FE3300CFAF33 /* PiHoleControlsTests.xctest */,
 				105596A22ED5FE3300CFAF33 /* PiHoleControlsUITests.xctest */,
 			);
@@ -133,6 +154,23 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		10DD00062ED6000400000006 /* PiHoleControlsiOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 10DD00092ED6000400000009 /* iOS UI test configurations */;
+			buildPhases = (
+				10DD00032ED6000400000003 /* Sources */,
+				10DD00042ED6000400000004 /* Frameworks */,
+				10DD00052ED6000400000005 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (10DD000A2ED600040000000A /* iOS test dependency */);
+			fileSystemSynchronizedGroups = (10DD00022ED6000400000002 /* PiHoleControlsiOSUITests */);
+			name = PiHoleControlsiOSUITests;
+			packageProductDependencies = ();
+			productName = PiHoleControlsiOSUITests;
+			productReference = 10DD00012ED6000400000001 /* PiHoleControlsiOSUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		1055968A2ED5FE3200CFAF33 /* PiHoleControls */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 105596AC2ED5FE3300CFAF33 /* Build configuration list for PBXNativeTarget "PiHoleControls" */;
@@ -236,6 +274,10 @@
 				LastSwiftUpdateCheck = 2610;
 				LastUpgradeCheck = 2610;
 				TargetAttributes = {
+					10DD00062ED6000400000006 = {
+						CreatedOnToolsVersion = 26.1.1;
+						TestTargetID = 10BB00062ED6000200000006;
+					};
 					1055968A2ED5FE3200CFAF33 = {
 						CreatedOnToolsVersion = 26.1.1;
 					};
@@ -268,6 +310,7 @@
 			targets = (
 				1055968A2ED5FE3200CFAF33 /* PiHoleControls */,
 				10BB00062ED6000200000006 /* PiHoleControlsiOS */,
+				10DD00062ED6000400000006 /* PiHoleControlsiOSUITests */,
 				105596972ED5FE3300CFAF33 /* PiHoleControlsTests */,
 				105596A12ED5FE3300CFAF33 /* PiHoleControlsUITests */,
 			);
@@ -278,6 +321,12 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		10DD00052ED6000400000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		105596892ED5FE3200CFAF33 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -309,6 +358,12 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		10DD00032ED6000400000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		105596872ED5FE3200CFAF33 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -340,6 +395,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		10DD000A2ED600040000000A /* iOS test dependency */ = {
+			isa = PBXTargetDependency;
+			target = 10BB00062ED6000200000006 /* PiHoleControlsiOS */;
+			targetProxy = 10DD000B2ED600040000000B /* iOS test proxy */;
+		};
 		1055969A2ED5FE3300CFAF33 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 1055968A2ED5FE3200CFAF33 /* PiHoleControls */;
@@ -353,6 +413,38 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		10DD00072ED6000400000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.littleappventures.PiHoleControls.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = PiHoleControlsiOS;
+			};
+			name = Debug;
+		};
+		10DD00082ED6000400000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.littleappventures.PiHoleControls.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = PiHoleControlsiOS;
+			};
+			name = Release;
+		};
 		105596AA2ED5FE3300CFAF33 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -722,6 +814,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		10DD00092ED6000400000009 /* iOS UI test configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				10DD00072ED6000400000007 /* Debug */,
+				10DD00082ED6000400000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		105596862ED5FE3200CFAF33 /* Build configuration list for PBXProject "PiHoleControls" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

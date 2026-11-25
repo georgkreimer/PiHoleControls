@@ -17,8 +17,11 @@ swift test --package-path PiHoleKit
 # Offline release-script regression tests
 python3 scripts/tests/test_release.py
 
-# iOS scaffold build
+# iOS companion build
 xcodebuild -scheme PiHoleControlsiOS -destination "generic/platform=iOS Simulator" build CODE_SIGNING_ALLOWED=NO
+
+# iOS pairing UI regression tests (choose an installed simulator)
+xcodebuild test -scheme PiHoleControlsiOS -destination "platform=iOS Simulator,name=iPhone 18 Pro,OS=latest" CODE_SIGNING_ALLOWED=NO
 
 # Run unit tests only
 xcodebuild test -scheme PiHoleControls -destination "platform=macOS" -only-testing:PiHoleControlsTests
@@ -37,7 +40,9 @@ xcodebuild test -scheme PiHoleControls -destination "platform=macOS" -only-testi
 ```
 
 Requires Xcode 26.1+ and macOS 26.1+ for the macOS app target. PiHoleKit separately
-supports macOS 14+ and iOS 17+. The iOS target is a scaffold, not a finished app.
+supports macOS 14+ and iOS 17+. The iOS target is an unreleased companion with
+selected-server controls, statistics, server management and QR pairing; widgets
+remain pending.
 
 ## Architecture Overview
 
@@ -79,6 +84,11 @@ in-memory TokenStorage, disabled network monitoring, and a clock when needed.
 Await the returned operation task rather than sleeping. API tests use URLProtocol
 fixtures. Never use production preferences or the production Keychain account in
 tests. App startup is isolated under XCTest and `--ui-testing`.
+
+iOS UI tests use a Debug-simulator-only fixture scanner and unique preference
+suites. Do not enable fixture scanning on physical devices or in Release builds.
+Pairing confirmation uses an item-bound sheet with a non-optional payload and
+view-local certificate consent; avoid separate visibility and optional-data state.
 
 Pi-hole owns timed-disable expiry. Countdown expiry only refreshes status; it must
 not send an enable mutation. Requests capture their configuration identity so old

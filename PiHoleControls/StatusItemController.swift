@@ -95,6 +95,7 @@ final class StatusItemController {
         if popover.isShown {
             popover.performClose(nil)
         } else if let button = statusItem.button {
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }

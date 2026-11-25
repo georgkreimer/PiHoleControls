@@ -14,17 +14,38 @@ struct SettingsView: View {
     @State private var testState: TestState = .idle
     @State private var appearAnimation = false
     @State private var showSelfSignedWarning = false
+    @State private var showTailnetDiscovery = false
+    @State private var pairingAddress: String?
+    @State private var showPairing = false
 
     enum TestState: Equatable {
         case idle, loading, success, failure(String)
     }
 
     var body: some View {
+        Group {
+            if showPairing {
+                PairingView(store: store, host: pairingAddress ?? store.host) { showPairing = false }
+            } else {
+                settingsContent
+            }
+        }
+    }
+
+    private var settingsContent: some View {
         VStack(spacing: 20) {
             // Header
             header
                 .opacity(appearAnimation ? 1 : 0)
                 .offset(y: appearAnimation ? 0 : -10)
+
+            PairingActions(isConfigured: store.isConfigured, onPair: {
+                pairingAddress = nil
+                showPairing = true
+            }, onTailnet: {
+                pairingAddress = nil
+                showTailnetDiscovery = true
+            })
 
             // Server settings card
             serverCard
@@ -49,6 +70,11 @@ struct SettingsView: View {
         .onChange(of: store.host) { resetTestState() }
         .onChange(of: store.token) { resetTestState() }
         .onChange(of: store.allowSelfSignedCert) { resetTestState() }
+        .sheet(isPresented: $showTailnetDiscovery, onDismiss: {
+            if pairingAddress != nil { showPairing = true }
+        }) {
+            TailscaleDiscoveryView(host: store.host) { pairingAddress = $0 }
+        }
     }
 
     // MARK: - Header

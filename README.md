@@ -34,12 +34,44 @@ but does not encrypt credentials at the application layer.
 
 ## Building from Source
 
+### Unreleased: iPhone Pairing
+
+The development branch adds **Pair iPhone** in Mac settings and **Pair with Mac**
+in the iOS app. Reveal the code on the Mac, scan it inside the iOS app, review the
+address/security settings, then save. The credential is stored in iOS Keychain;
+pairing itself does not contact Pi-hole. Camera scanning requires a supported
+physical iPhone, not the simulator.
+
+Treat the QR code as a password: anyone who photographs it can recover the API
+credential. The five-minute import window is not credential revocation. If a code
+is exposed, rotate the credential on Pi-hole.
+
+Tailnet addresses only work when the phone has the necessary Tailscale connection
+and access rules. A LAN-only Pi-hole does not automatically have a tailnet address;
+it must run Tailscale itself or be reachable through a configured subnet router.
+These additions are not part of the published v0.8 binary.
+
+The Mac settings now show labeled **Pair iPhone** and **Tailnet Address** buttons.
+Pairing stays inside the existing popover, with a Back button instead of opening
+a separate QR window. The tailnet picker reads local
+`tailscale status --json`, preserves the Pi-hole URL's scheme/port, and changes only
+the pairing address. It filters devices to the current tailnet's DNS suffix,
+excludes VPN provider endpoints, and prefers the reported `hostname.<tailnet>.ts.net`
+address over IPs. Matching configured hostnames appear first; selecting the actual
+Pi-hole device is still required. If the CLI is unavailable or blocked by the Mac app sandbox,
+the screen provides manual instructions; you can edit the address in the pairing
+screen. Discovery does not prove which LAN device runs Pi-hole or verify that the
+service is listening. A different pairing origin does not inherit certificate bypass.
+
 The macOS app target requires macOS 26.1+. Build with Xcode 26.1 or newer.
 The shared `PiHoleKit` package supports macOS 14+ and iOS 17+; that does not lower
 the app target's deployment requirement.
 
-The iOS target is currently a scaffold, not a finished companion app. Its dashboard,
-server-management UI, and widgets are still pending.
+The unreleased iOS companion includes a selected-server dashboard, query statistics,
+pause/resume controls, date-based pause countdown, foreground refresh, and server
+add/edit/delete forms with connection testing. After confirming pairing, the
+dashboard connects to the selected server. Controls never toggle every server at
+once. Widgets and release polish remain pending.
 
 ```bash
 # clone the repository

@@ -372,6 +372,9 @@ private struct SettingsContentView: View {
     @State private var testState: TestState = .idle
     @State private var appearAnimation = false
     @State private var showSelfSignedWarning = false
+    @State private var pairingHostOverride: String?
+    @State private var showPairing = false
+    @State private var showTailnetDiscovery = false
     @AppStorage("showDockIcon") private var showDockIcon = false
     @AppStorage("launchAtLogin") private var launchAtLogin = false
 
@@ -380,6 +383,18 @@ private struct SettingsContentView: View {
     }
 
     var body: some View {
+        Group {
+            if showPairing {
+                PairingView(store: store, host: pairingHostOverride ?? store.host) {
+                    showPairing = false
+                }
+            } else {
+                settingsContent
+            }
+        }
+    }
+
+    private var settingsContent: some View {
         VStack(spacing: 0) {
             // Header
             settingsHeader
@@ -420,6 +435,13 @@ private struct SettingsContentView: View {
         .onChange(of: store.host) { _, _ in resetTestState() }
         .onChange(of: store.token) { _, _ in resetTestState() }
         .onChange(of: store.allowSelfSignedCert) { _, _ in resetTestState() }
+        .sheet(isPresented: $showTailnetDiscovery, onDismiss: {
+            if pairingHostOverride != nil { showPairing = true }
+        }) {
+            TailscaleDiscoveryView(host: store.host) { address in
+                pairingHostOverride = address
+            }
+        }
         .alert("Security Warning", isPresented: $showSelfSignedWarning) {
             Button("Enable Anyway", role: .destructive) {
                 store.allowSelfSignedCert = true
@@ -530,6 +552,14 @@ private struct SettingsContentView: View {
             }
 
             // Connection test result
+            PairingActions(isConfigured: store.isConfigured, onPair: {
+                pairingHostOverride = nil
+                showPairing = true
+            }, onTailnet: {
+                pairingHostOverride = nil
+                showTailnetDiscovery = true
+            })
+
             testResultView
                 .frame(height: 36, alignment: .center)
         }
