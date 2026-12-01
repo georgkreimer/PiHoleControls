@@ -1,5 +1,6 @@
 import SwiftUI
 import PiHoleKit
+import WidgetKit
 
 struct ServerSettingsView: View {
     let servers: [ServerConfiguration]
@@ -9,6 +10,7 @@ struct ServerSettingsView: View {
     let onPair: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editing: ServerConfiguration?
+    @AppStorage(PiHoleShared.pauseDurationKey, store: PiHoleWidgetRuntime.defaults) private var pauseSeconds = 300
 
     var body: some View {
         NavigationStack {
@@ -38,6 +40,17 @@ struct ServerSettingsView: View {
                     Text("Choose a server on the dashboard to control it. Credentials are stored only in Keychain.")
                 }
 
+                Section("Quick Controls") {
+                    Picker("Default Pause", selection: $pauseSeconds) {
+                        ForEach(PiHoleShared.pauseDurations, id: \.self) { seconds in
+                            Text("\(seconds / 60) Minutes").tag(seconds)
+                        }
+                    }
+                    .accessibilityIdentifier("default-pause-duration")
+                    Text("Used by the dashboard's quick pause and all widgets. Each widget controls only its selected server.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section {
                     Button("Pair with Mac", systemImage: "qrcode.viewfinder", action: onPair)
                 } footer: {
@@ -45,6 +58,7 @@ struct ServerSettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onChange(of: pauseSeconds) { WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(item: $editing) { server in
                 ServerEditorView(server: server, isExisting: servers.contains { $0.id == server.id },
@@ -115,14 +129,25 @@ struct ServerEditorView: View {
         NavigationStack {
             Form {
                 Section("Connection") {
-                    TextField("Name", text: $name).textContentType(.nickname)
-                    TextField("http://pi.hole", text: $host)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Name").font(.caption).foregroundStyle(.secondary)
+                        TextField("Home Pi-hole", text: $name).textContentType(.nickname)
+                            .accessibilityLabel("Name")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Server address").font(.caption).foregroundStyle(.secondary)
+                        TextField("https://pi.hole", text: $host)
                         .keyboardType(.URL).textContentType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityLabel("Server address")
-                    SecureField("API token or app password", text: $token)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("API token or app password").font(.caption).foregroundStyle(.secondary)
+                        SecureField("Required", text: $token)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .privacySensitive()
+                        .accessibilityLabel("API token or app password")
+                    }
                 }
 
                 Section {
@@ -185,7 +210,7 @@ struct ServerEditorView: View {
                 Button("Delete Server", role: .destructive) {
                     cancelTest()
                     do {
-                        try KeychainHelper.delete(key: server.tokenKeychainKey)
+                        try configurations.deleteToken(for: server)
                         onDeleted(server)
                         dismiss()
                     } catch {

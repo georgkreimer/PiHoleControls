@@ -1,93 +1,52 @@
-//
-//  StatusItemController.swift
-//  PiHoleControls
-//
-//  Created by Georg Kreimer on 11/27/25.
-//
-
-import Foundation
 import AppKit
-import SwiftUI
 import Combine
+import SwiftUI
+import PiHoleKit
 
-/// Manages the status bar item and routes clicks to toggle blocking or open the popover menu.
+/// Uses the native status button so AppKit does not continuously snapshot a custom view hierarchy.
 @MainActor
-final class StatusItemController {
+final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
-    private let statusView: StatusItemView
-    private let popover: NSPopover
+    let popover = NSPopover()
     private let store: PiHoleStore
+    private let renderer = StatusItemImageRenderer()
     private var cancellables = Set<AnyCancellable>()
-    private var disableAfterAction: (() -> Void)?
-    private var statusViewWidthConstraint: NSLayoutConstraint?
-    private var statusViewHeightConstraint: NSLayoutConstraint?
-    private let statusViewVerticalOffset: CGFloat = -2
-
-    /// Cached processed menu bar icon - computed once at init
-    private let cachedMenuIcon: NSImage? = {
-        NSImage(named: "MenuIcon")?
-            .trimmedToAlphaBounds()
-            .resizedForStatusBar(maxDimension: 15, template: true)
-    }()
 
     init(store: PiHoleStore) {
         self.store = store
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.statusView = StatusItemView()
-        self.popover = NSPopover()
-        self.popover.behavior = .transient
-        // Inject a callback so menu actions can close the popover.
-        self.disableAfterAction = { [weak popover] in
-            popover?.performClose(nil)
-        }
-        let contentView = ContentView()
-            .environmentObject(store)
-            .environment(\.dismissMenu, { [weak self] in self?.disableAfterAction?() })
-        self.popover.contentViewController = NSHostingController(rootView: contentView)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
+        popover.behavior = .transient
+        popover.delegate = self
 
         if let button = statusItem.button {
             button.title = ""
-            button.image = nil
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
             button.isBordered = false
             button.target = self
             button.action = #selector(handleStatusItemClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-
-            button.addSubview(statusView)
-            statusView.translatesAutoresizingMaskIntoConstraints = false
-            let centerX = statusView.centerXAnchor.constraint(equalTo: button.centerXAnchor)
-            let centerY = statusView.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: statusViewVerticalOffset)
-            let initialSize = statusView.intrinsicContentSize
-            let width = statusView.widthAnchor.constraint(equalToConstant: initialSize.width)
-            let height = statusView.heightAnchor.constraint(equalToConstant: initialSize.height)
-            statusViewWidthConstraint = width
-            statusViewHeightConstraint = height
-
-            NSLayoutConstraint.activate([centerX, centerY, width, height])
+            button.setAccessibilityLabel("Pi-hole Controls")
         }
+        statusItem.length = renderer.size.width + 4
 
         store.$isBlockingEnabled
-            .combineLatest(store.$remainingDisableSeconds, store.$isLoading)
+            .combineLatest(store.$remainingDisableSeconds)
+            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _, _ in
-                self?.updateButton()
+            .sink { [weak self] enabled, remaining in
+                self?.updateButton(enabled: enabled, remaining: remaining)
             }
             .store(in: &cancellables)
-
-        updateButton()
-    }
-
-    private func toggleBlocking() {
-        guard !store.isLoading else { return }
-        store.toggleBlocking()
     }
 
     @objc private func handleStatusItemClick() {
         guard let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             togglePopover()
-        } else {
-            toggleBlocking()
+        } else if !store.isLoading {
+            store.toggleBlocking()
         }
     }
 
@@ -95,135 +54,119 @@ final class StatusItemController {
         if popover.isShown {
             popover.performClose(nil)
         } else if let button = statusItem.button {
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            showPopover(relativeTo: button.bounds, of: button)
         }
     }
 
-    private func updateButton() {
-        let title = store.menuBarTitle
-        let timerText = store.remainingDisableSeconds.map { remaining -> String in
-            let min = remaining / 60
-            let sec = remaining % 60
-            return String(format: "%d:%02d", min, sec)
+    func showPopover(relativeTo bounds: NSRect, of anchor: NSView) {
+        if popover.contentViewController == nil {
+            popover.contentViewController = NSHostingController(rootView: ContentView()
+                .environmentObject(store)
+                .defaultAppStorage(store.preferences)
+                .environment(\.dismissMenu, { [weak self] in self?.popover.performClose(nil) }))
         }
-        let statusImage = statusImage()
-        statusView.update(image: statusImage.image, imageAlpha: statusImage.alpha, timerText: timerText)
-
-        // Size the status item to our view’s intrinsic width.
-        let size = statusView.intrinsicContentSize
-        statusViewWidthConstraint?.constant = size.width
-        statusViewHeightConstraint?.constant = size.height
-        statusItem.length = size.width
-
-        statusView.toolTip = title.isEmpty ? nil : title
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: bounds, of: anchor, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
     }
 
-    private func statusImage() -> (image: NSImage?, alpha: CGFloat) {
-        // Use cached icon instead of reprocessing each time
-        let baseImage = cachedMenuIcon
+    func popoverDidClose(_ notification: Notification) {
+        // Hidden SwiftUI trees, observers and pairing timelines should not remain alive between openings.
+        popover.contentViewController = nil
+    }
 
-        // Show normal icon with reduced opacity for unknown/loading state
-        guard let enabled = store.isBlockingEnabled else {
-            return (baseImage, 0.5)
+    func invalidate() {
+        popover.performClose(nil)
+        popover.contentViewController = nil
+        cancellables.removeAll()
+        NSStatusBar.system.removeStatusItem(statusItem)
+    }
+
+    private func updateButton(enabled: Bool?, remaining: Int?) {
+        guard let button = statusItem.button else { return }
+        let timer = remaining.map { String(format: "%d:%02d", $0 / 60, $0 % 60) }
+        let image = renderer.image(enabled: enabled, timerText: timer, appearance: button.effectiveAppearance)
+        if button.image !== image { button.image = image }
+        let title = BlockingState(enabled: enabled).title
+        let description = timer.map { "\(title), \($0) remaining" } ?? title
+        if button.toolTip != description {
+            button.toolTip = description
+            button.setAccessibilityValue(description)
         }
-
-        return (baseImage, enabled ? 1 : 0.35)
     }
 }
 
-private final class StatusItemView: NSView {
-    private let imageView = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private var labelHeightConstraint: NSLayoutConstraint?
-    private var labelWidthConstraint: NSLayoutConstraint?
-    private let placeholderLabelWidth: CGFloat
-    private let placeholderLabelHeight: CGFloat
+/// A bounded cache: three template variants and only the latest countdown image.
+@MainActor
+final class StatusItemImageRenderer {
+    private let source: NSImage?
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+    private var templates: [CGFloat: NSImage] = [:]
+    private var countdown: (text: String, alpha: CGFloat, appearance: NSAppearance.Name, image: NSImage)?
+    let size: NSSize
 
-    private let horizontalInset: CGFloat = 0
-    private let topInset: CGFloat = 4
-    private let bottomInset: CGFloat = 1
+    init(image: NSImage? = NSImage(named: "MenuIcon")) {
+        source = image?.trimmedToAlphaBounds().resizedForStatusBar(maxDimension: 15, template: true)
+        size = NSSize(width: ceil(max(15, "00:00".size(withAttributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+        ]).width)), height: 20)
+    }
 
-    override init(frame frameRect: NSRect) {
-        let placeholderSize = "00:00".size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)])
-        self.placeholderLabelWidth = placeholderSize.width
-        self.placeholderLabelHeight = placeholderSize.height
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        imageView.imageScaling = .scaleProportionallyDown
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.setContentHuggingPriority(.required, for: .vertical)
-        imageView.setContentHuggingPriority(.required, for: .horizontal)
-
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
-        label.alignment = .center
-        label.lineBreakMode = .byWordWrapping
-        label.textColor = .white
-        let shadow = NSShadow()
-        shadow.shadowOffset = NSSize(width: 0, height: 0)
-        shadow.shadowBlurRadius = 2
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.9)
-        label.shadow = shadow
-        label.setContentHuggingPriority(.required, for: .vertical)
-        label.setContentCompressionResistancePriority(.required, for: .vertical)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        labelHeightConstraint = label.heightAnchor.constraint(equalToConstant: max(placeholderLabelHeight, label.intrinsicContentSize.height))
-        labelWidthConstraint = label.widthAnchor.constraint(equalToConstant: placeholderLabelWidth)
-
-        addSubview(imageView)
-        addSubview(label)
-
-        var constraints: [NSLayoutConstraint] = [
-            imageView.topAnchor.constraint(equalTo: topAnchor, constant: topInset),
-            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            imageView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: horizontalInset),
-            imageView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -horizontalInset),
-
-            label.centerXAnchor.constraint(equalTo: imageView.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: imageView.centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: horizontalInset),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -horizontalInset),
-
-            bottomAnchor.constraint(greaterThanOrEqualTo: imageView.bottomAnchor, constant: bottomInset),
-            bottomAnchor.constraint(greaterThanOrEqualTo: label.bottomAnchor, constant: bottomInset)
-        ]
-        if let labelHeightConstraint {
-            constraints.append(labelHeightConstraint)
+    func image(enabled: Bool?, timerText: String?, appearance: NSAppearance) -> NSImage? {
+        guard source != nil else { return nil }
+        let alpha: CGFloat = enabled.map { $0 ? 1 : 0.35 } ?? 0.5
+        if let timerText {
+            if let countdown, countdown.text == timerText, countdown.alpha == alpha,
+               countdown.appearance == appearance.name { return countdown.image }
+            let image = render(alpha: alpha, text: timerText, appearance: appearance)
+            countdown = image.map { (timerText, alpha, appearance.name, $0) }
+            return image
         }
-        if let labelWidthConstraint {
-            constraints.append(labelWidthConstraint)
+        countdown = nil
+        if let image = templates[alpha] { return image }
+        let image = render(alpha: alpha, text: nil, appearance: appearance)
+        templates[alpha] = image
+        return image
+    }
+
+    private func render(alpha: CGFloat, text: String?, appearance: NSAppearance) -> NSImage? {
+        guard let source else { return nil }
+        let result = NSImage(size: size)
+        for scale in [1, 2] {
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            context.cgContext.clear(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            appearance.performAsCurrentDrawingAppearance {
+                let iconRect = NSRect(x: (size.width - source.size.width) / 2,
+                    y: (size.height - source.size.height) / 2 + 1,
+                    width: source.size.width, height: source.size.height)
+                source.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: alpha)
+                if let text {
+                    NSColor.labelColor.setFill()
+                    iconRect.fill(using: .sourceIn)
+                    let shadow = NSShadow()
+                    shadow.shadowBlurRadius = 2
+                    shadow.shadowColor = NSColor.black.withAlphaComponent(0.9)
+                    let attributes: [NSAttributedString.Key: Any] = [
+                        .font: font, .foregroundColor: NSColor.white, .shadow: shadow
+                    ]
+                    let textSize = text.size(withAttributes: attributes)
+                    text.draw(at: NSPoint(x: (size.width - textSize.width) / 2,
+                        y: (size.height - textSize.height) / 2 + 1), withAttributes: attributes)
+                }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            bitmap.size = size
+            result.addRepresentation(bitmap)
         }
-        NSLayoutConstraint.activate(constraints)
-    }
-
-    required init?(coder: NSCoder) {
-        self.placeholderLabelWidth = 0
-        self.placeholderLabelHeight = 0
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func update(image: NSImage?, imageAlpha: CGFloat = 1, timerText: String?) {
-        imageView.image = image
-        imageView.alphaValue = max(0, min(1, imageAlpha))
-        label.stringValue = timerText ?? ""
-        let hasText = !(timerText ?? "").isEmpty
-        label.alphaValue = hasText ? 1 : 0
-        let intrinsicSize = label.intrinsicContentSize
-        labelHeightConstraint?.constant = max(placeholderLabelHeight, intrinsicSize.height)
-        labelWidthConstraint?.constant = max(placeholderLabelWidth, intrinsicSize.width)
-        invalidateIntrinsicContentSize()
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let imageSize = imageView.intrinsicContentSize
-        let labelIntrinsic = label.intrinsicContentSize
-        let labelSize = NSSize(width: max(placeholderLabelWidth, labelIntrinsic.width),
-                               height: max(placeholderLabelHeight, labelIntrinsic.height))
-        let width = max(imageSize.width, labelSize.width) + (horizontalInset * 2)
-        let height = max(imageSize.height, labelSize.height) + topInset + bottomInset
-        return NSSize(width: width, height: height)
+        result.isTemplate = text == nil
+        return result
     }
 }
 

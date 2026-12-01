@@ -8,6 +8,7 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import PiHoleKit
 
 // MARK: - Main Container View
 
@@ -23,7 +24,8 @@ struct ContentView: View {
 
     private var containerHeight: CGFloat {
         let active = showSettings ? settingsHeight : statusHeight
-        return max(active, 1)
+        let available = max(300, (NSScreen.main?.visibleFrame.height ?? 800) - 80)
+        return min(max(active, 1), available)
     }
 
 
@@ -44,13 +46,16 @@ struct ContentView: View {
             .opacity(showSettings ? 0 : 1)
 
             // Settings view
-            SettingsContentView(
-                store: store,
-                onBack: { withAnimation(.easeOut(duration: 0.35)) { showSettings = false } }
-            )
-            .frame(width: 300)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(HeightReader { settingsHeight = $0 })
+            ScrollView {
+                SettingsContentView(
+                    store: store,
+                    onBack: { withAnimation(.easeOut(duration: 0.35)) { showSettings = false } }
+                )
+                .frame(width: 300)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(HeightReader { settingsHeight = $0 })
+            }
+            .frame(width: 300, height: containerHeight)
             .offset(x: showSettings ? 0 : 300)
             .opacity(showSettings ? 1 : 0)
         }
@@ -111,7 +116,7 @@ struct ContentView: View {
 
 // MARK: - View Height Reader
 
-private struct HeightReader: View {
+struct HeightReader: View {
     var onChange: (CGFloat) -> Void
 
     var body: some View {
@@ -210,7 +215,7 @@ private struct StatusContentView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                     } else {
-                        Text(" ")
+                        Text(URLComponents(string: store.host)?.host ?? "Open Settings to connect")
                             .font(.system(size: 12, weight: .medium, design: .rounded))
                     }
                 }
@@ -241,7 +246,7 @@ private struct StatusContentView: View {
             // Action button first
             ZStack {
                 ActionButton(
-                    title: "Enable Blocking",
+                    title: "Resume Blocking",
                     icon: "shield.fill",
                     style: .primary,
                     isLoading: store.isLoading
@@ -252,7 +257,7 @@ private struct StatusContentView: View {
                 .allowsHitTesting(store.isBlockingEnabled == false)
 
                 ActionButton(
-                    title: "Disable Blocking",
+                    title: "Pause Blocking",
                     icon: "shield.slash.fill",
                     style: .destructive,
                     isLoading: store.isLoading
@@ -320,8 +325,7 @@ private struct StatusContentView: View {
 
     private var statusTitle: String {
         if store.isLoading { return "Checking" }
-        guard let enabled = store.isBlockingEnabled else { return "Unknown" }
-        return enabled ? "Protected" : "Unprotected"
+        return BlockingState(enabled: store.isBlockingEnabled).title
     }
 
     private var statusGlowGradient: RadialGradient {
@@ -366,15 +370,13 @@ private struct StatusContentView: View {
 
 // MARK: - Settings Content View
 
-private struct SettingsContentView: View {
+struct SettingsContentView: View {
     @ObservedObject var store: PiHoleStore
-    let onBack: () -> Void
+    var onBack: (() -> Void)? = nil
     @State private var testState: TestState = .idle
     @State private var appearAnimation = false
     @State private var showSelfSignedWarning = false
-    @State private var pairingHostOverride: String?
     @State private var showPairing = false
-    @State private var showTailnetDiscovery = false
     @AppStorage("showDockIcon") private var showDockIcon = false
     @AppStorage("launchAtLogin") private var launchAtLogin = false
 
@@ -385,7 +387,7 @@ private struct SettingsContentView: View {
     var body: some View {
         Group {
             if showPairing {
-                PairingView(store: store, host: pairingHostOverride ?? store.host) {
+                PairingView(store: store, host: store.host) {
                     showPairing = false
                 }
             } else {
@@ -412,36 +414,28 @@ private struct SettingsContentView: View {
             .opacity(appearAnimation ? 1 : 0)
             .offset(y: appearAnimation ? 0 : 15)
 
-            Spacer()
-
-            Divider()
-                .opacity(0.5)
-
-            // Footer
-            HStack {
-                FooterButton(title: "Back", icon: "chevron.left", action: onBack)
-                Spacer()
+            if let onBack {
+                Divider().opacity(0.5)
+                HStack {
+                    FooterButton(title: "Back", icon: "chevron.left", action: onBack)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
         }
         .onAppear {
             withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) {
                 appearAnimation = true
             }
             // Sync launch-at-login toggle with actual system state
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+            if !AppDelegate.isTesting {
+                launchAtLogin = SMAppService.mainApp.status == .enabled
+            }
         }
         .onChange(of: store.host) { _, _ in resetTestState() }
         .onChange(of: store.token) { _, _ in resetTestState() }
         .onChange(of: store.allowSelfSignedCert) { _, _ in resetTestState() }
-        .sheet(isPresented: $showTailnetDiscovery, onDismiss: {
-            if pairingHostOverride != nil { showPairing = true }
-        }) {
-            TailscaleDiscoveryView(host: store.host) { address in
-                pairingHostOverride = address
-            }
-        }
         .alert("Security Warning", isPresented: $showSelfSignedWarning) {
             Button("Enable Anyway", role: .destructive) {
                 store.allowSelfSignedCert = true
@@ -530,7 +524,7 @@ private struct SettingsContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             // Section header with test button
             HStack {
-                sectionHeader(icon: "server.rack", color: .purple, title: "Server")
+                sectionHeader(icon: "server.rack", color: .blue, title: "Server")
                 Spacer()
                 testButton
             }
@@ -553,11 +547,7 @@ private struct SettingsContentView: View {
 
             // Connection test result
             PairingActions(isConfigured: store.isConfigured, onPair: {
-                pairingHostOverride = nil
                 showPairing = true
-            }, onTailnet: {
-                pairingHostOverride = nil
-                showTailnetDiscovery = true
             })
 
             testResultView
@@ -610,6 +600,7 @@ private struct SettingsContentView: View {
                     isOn: $launchAtLogin
                 )
                 .onChange(of: launchAtLogin) {
+                    guard !AppDelegate.isTesting else { return }
                     do {
                         if launchAtLogin {
                             try SMAppService.mainApp.register()
@@ -631,6 +622,7 @@ private struct SettingsContentView: View {
                     isOn: $showDockIcon
                 )
                 .onChange(of: showDockIcon) {
+                    guard !AppDelegate.isTesting else { return }
                     NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
                     if showDockIcon {
                         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {

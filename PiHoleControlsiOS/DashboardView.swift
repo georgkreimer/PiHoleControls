@@ -1,15 +1,27 @@
 import SwiftUI
 import PiHoleKit
+import WidgetKit
 
+@MainActor
 struct DashboardView: View {
     let server: ServerConfiguration
     let token: String?
+    let onSettings: () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var controller = PiHoleServerController()
+    @State private var controller: PiHoleServerController
     @State private var configured = false
     @State private var lastRefreshed: Date?
     @State private var operation: Task<Void, Never>?
     @State private var operationID = UUID()
+    @AppStorage(PiHoleShared.pauseDurationKey, store: PiHoleWidgetRuntime.defaults) private var pauseSeconds = 300
+
+    init(server: ServerConfiguration, token: String?, onSettings: @escaping () -> Void,
+         controller: PiHoleServerController? = nil) {
+        self.server = server
+        self.token = token
+        self.onSettings = onSettings
+        _controller = State(initialValue: controller ?? PiHoleServerController())
+    }
 
     private var canConnect: Bool { !(token ?? "").isEmpty }
     private var canAct: Bool { configured && scenePhase == .active && !controller.isBusy && operation == nil }
@@ -18,19 +30,23 @@ struct DashboardView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .top) {
+                    HStack(spacing: 12) {
                         Image(systemName: statusSymbol)
-                            .font(.system(size: 34, weight: .medium))
+                            .font(.system(size: 30, weight: .medium))
                             .foregroundStyle(statusColor)
                             .accessibilityHidden(true)
-                        Spacer()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(statusTitle).font(.title2.bold())
+                                .accessibilityIdentifier("blocking-status")
+                            Text(server.host).font(.subheadline).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 0)
                         if controller.isBusy { ProgressView().accessibilityLabel("Updating server") }
                     }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(statusTitle).font(.title2.bold())
-                        Text(server.host).font(.subheadline).foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
+
+                    primaryAction
+
                     if controller.isBlockingEnabled == false {
                         if let deadline = controller.disableDeadline {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -40,66 +56,55 @@ struct DashboardView: View {
                                         Spacer()
                                         Text(deadline, style: .timer).monospacedDigit()
                                     }
-                                    .font(.subheadline.weight(.medium)).foregroundStyle(.blue)
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(.orange)
                                 } else {
-                                    Text("Pause elapsed. Waiting for Pi-hole status.")
+                                    Text("Checking whether the pause has ended...")
                                         .font(.footnote).foregroundStyle(.secondary)
                                 }
                             }
                         } else {
-                            Text("Blocking is paused. No pause timer is available from this device.")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                            Text("No pause timer is available from this device.")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                }
-                .padding(.vertical, 10)
-                .accessibilityElement(children: .contain)
-            }
 
-            Section {
-                if controller.isBlockingEnabled == false {
-                    Button { perform { await controller.enable() } } label: {
-                        Label("Resume Blocking", systemImage: "shield.checkered")
-                            .frame(maxWidth: .infinity, minHeight: 32)
+                    Menu {
+                        ForEach(PiHoleShared.pauseDurations, id: \.self) { seconds in
+                            Button("\(seconds / 60) Minutes") {
+                                perform { await controller.disable(seconds: seconds) }
+                            }
+                        }
+                        Divider()
+                        Button("Until I Resume") { perform { await controller.disable(seconds: nil) } }
+                    } label: {
+                        Label("Other pause durations", systemImage: "clock")
+                            .font(.subheadline).frame(maxWidth: .infinity, minHeight: 32)
                     }
-                    .buttonStyle(.borderedProminent).tint(.green)
-                    .disabled(!canAct)
+                    .disabled(!canAct || controller.isBlockingEnabled == nil)
                 }
-                Menu {
-                    Button("5 Minutes") { pause(minutes: 5) }
-                    Button("30 Minutes") { pause(minutes: 30) }
-                    Button("60 Minutes") { pause(minutes: 60) }
-                    Divider()
-                    Button("Until I Resume") { perform { await controller.disable(seconds: nil) } }
-                } label: {
-                    Label(controller.isBlockingEnabled == false ? "Change Pause Duration" : "Pause Blocking",
-                          systemImage: "pause.circle")
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                }
-                .disabled(!canAct || controller.isBlockingEnabled == nil)
+                .padding(.vertical, 8)
             } footer: {
-                Text("Controls affect only \(server.name). Pi-hole manages timed pauses; this app never automatically enables blocking.")
+                Text("Controls only \(server.name). Pi-hole manages timed pauses.")
             }
 
             if !canConnect {
                 Section {
                     Label("Credential unavailable", systemImage: "key.fill")
-                    Text("Open Settings and edit this server to save its API token or app password again.")
+                    Text("Edit this server in Settings to restore its credential.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if let error = controller.errorMessage {
                 Section("Connection") {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Button("Try Again") { perform { await controller.refresh() } }.disabled(!canAct)
                 }
             }
 
             Section {
                 if let summary = controller.summary {
-                    statistic("Queries", value: summary.queriesToday.formatted(), symbol: "arrow.left.arrow.right", color: .blue)
-                    statistic("Blocked", value: summary.blockedToday.formatted(), symbol: "hand.raised.fill", color: .green)
-                    statistic("Blocked Percentage", value: summary.blockPercentage.formatted(.number.precision(.fractionLength(1))) + "%",
-                              symbol: "chart.pie.fill", color: .green)
+                    statistic("Queries", value: summary.queriesToday.formatted(), symbol: "arrow.left.arrow.right", color: .secondary)
+                    statistic("Blocked", value: summary.blockedToday.formatted(), symbol: "hand.raised.fill", color: .secondary)
+                    statistic("Block rate", value: summary.blockPercentage.formatted(.number.precision(.fractionLength(1))) + "%",
+                              symbol: "chart.pie.fill", color: .secondary)
                 } else {
                     Text(controller.isBusy ? "Loading today's activity..." : "No activity available yet")
                         .foregroundStyle(.secondary)
@@ -109,15 +114,14 @@ struct DashboardView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Today's Activity")
+                Text("Today's activity")
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let lastRefreshed {
-                        Text("Status refreshed \(lastRefreshed.formatted(date: .omitted, time: .standard))")
-                    } else {
-                        Text("Not refreshed yet")
+                if let lastRefreshed {
+                    HStack(spacing: 4) {
+                        Text("Updated")
+                        Text(lastRefreshed, style: .relative)
+                        Text("ago")
                     }
-                    Text("Pull to refresh. Updates every 20 seconds while the app is active.")
                 }
             }
         }
@@ -171,11 +175,8 @@ struct DashboardView: View {
     }
 
     private var statusTitle: String {
-        switch controller.isBlockingEnabled {
-        case true: "Blocking Active"
-        case false: "Blocking Paused"
-        case nil: controller.isBusy ? "Connecting..." : "Status Unavailable"
-        }
+        controller.isBlockingEnabled == nil && controller.isBusy
+            ? "Connecting..." : BlockingState(enabled: controller.isBlockingEnabled).title
     }
 
     private var statusSymbol: String {
@@ -186,10 +187,45 @@ struct DashboardView: View {
         }
     }
 
-    private var statusColor: Color { controller.isBlockingEnabled == true ? .green : .blue }
+    private var statusColor: Color {
+        switch controller.isBlockingEnabled {
+        case true: .green
+        case false: .orange
+        case nil: .secondary
+        }
+    }
 
-    private func pause(minutes: Int) {
-        perform { await controller.disable(seconds: minutes * 60) }
+    private var primaryAction: some View {
+        Button {
+            if !canConnect { onSettings() }
+            else if controller.isBlockingEnabled == false { perform { await controller.enable() } }
+            else if controller.isBlockingEnabled == true {
+                let seconds = PiHoleShared.pauseDurations.contains(pauseSeconds) ? pauseSeconds : 300
+                perform { await controller.disable(seconds: seconds) }
+            } else { perform { await controller.refresh() } }
+        } label: {
+            Label(primaryActionTitle, systemImage: primaryActionSymbol)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("blocking-primary-action")
+        .disabled(canConnect && !canAct)
+    }
+
+    private var primaryActionTitle: String {
+        if !canConnect { return "Open Settings" }
+        if controller.isBlockingEnabled == false { return "Resume blocking" }
+        if controller.isBlockingEnabled == true { return "Pause for \(PiHoleWidgetRuntime.store.defaultPauseSeconds / 60) minutes" }
+        return "Retry connection"
+    }
+
+    private var primaryActionSymbol: String {
+        if !canConnect { return "gearshape" }
+        switch controller.isBlockingEnabled {
+        case true: return "pause.fill"
+        case false: return "play.fill"
+        case nil: return "arrow.clockwise"
+        }
     }
 
     private func perform(_ action: @escaping @MainActor () async -> Void) {
@@ -213,5 +249,11 @@ struct DashboardView: View {
     private func recordRefresh() {
         guard !Task.isCancelled, controller.errorMessage == nil, controller.isBlockingEnabled != nil else { return }
         lastRefreshed = .now
+        let previous = PiHoleWidgetRuntime.store.status(for: server)
+        PiHoleWidgetRuntime.store.save(PiHoleWidgetStatus(server: server,
+            isBlockingEnabled: controller.isBlockingEnabled, updatedAt: lastRefreshed))
+        if previous?.isBlockingEnabled != controller.isBlockingEnabled || previous?.issue != nil {
+            WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind)
+        }
     }
 }

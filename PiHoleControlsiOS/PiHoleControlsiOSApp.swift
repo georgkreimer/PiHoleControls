@@ -1,11 +1,24 @@
 import SwiftUI
 import PiHoleKit
+import WidgetKit
 
 @main
 struct PiHoleControlsiOSApp: App {
     var body: some Scene {
         WindowGroup {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+               ProcessInfo.processInfo.arguments.contains("--widget-preview") {
+                WidgetPreviewScreen()
+            } else if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+                      ProcessInfo.processInfo.arguments.contains("--dashboard-preview") {
+                DashboardPreviewScreen()
+            } else {
+                ContentView()
+            }
+            #else
             ContentView()
+            #endif
         }
     }
 }
@@ -21,6 +34,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var scanAfterSettings = false
     @State private var configurationRevision = 0
+    @State private var newServer: ServerConfiguration?
 
     private struct PairingReview: Identifiable {
         let id = UUID()
@@ -28,13 +42,7 @@ struct ContentView: View {
     }
 
     init() {
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-            configurations = ServerConfigurationStore(suiteName: "PiHoleControls.UITests.\(UUID())")
-            return
-        }
-        #endif
-        configurations = ServerConfigurationStore(suiteName: "group.com.littleappventures.PiHoleControls")
+        configurations = PiHoleWidgetRuntime.configurations
     }
 
     private var selectedServer: ServerConfiguration? {
@@ -45,39 +53,51 @@ struct ContentView: View {
         NavigationStack {
             Group {
                 if let server = selectedServer {
-                    DashboardView(server: server, token: configurations.retrieveToken(for: server))
+                    DashboardView(server: server, token: configurations.retrieveToken(for: server), onSettings: { showSettings = true })
                         .id("\(server.id)-\(configurationRevision)")
-                        .safeAreaInset(edge: .top, spacing: 0) {
-                            HStack {
-                                Label("Server", systemImage: "server.rack").foregroundStyle(.secondary)
-                                Spacer()
-                                Picker("Server", selection: Binding(get: { server.id }, set: { selectedServerID = $0 })) {
-                                    ForEach(servers) { Text($0.name).tag($0.id) }
-                                }
-                                .pickerStyle(.menu)
-                            }
-                            .padding(.horizontal).padding(.vertical, 8)
-                            .background(.bar)
-                        }
                 } else {
                     ContentUnavailableView {
-                        Label("Connect Your Pi-hole", systemImage: "network.badge.shield.half.filled")
+                        Label {
+                            Text("Connect your Pi-hole")
+                        } icon: {
+                            Image("PiHoleMark").resizable().scaledToFit().frame(width: 56, height: 64)
+                        }
                     } description: {
                         Text("Add a server to check DNS activity and pause blocking, or pair with your Mac.")
                     } actions: {
-                        Button("Add a Server") { showSettings = true }.buttonStyle(.borderedProminent)
+                        Button("Add a Server") { newServer = ServerConfiguration(name: "", host: "") }
+                            .buttonStyle(.borderedProminent)
                         Button("Pair with Mac", systemImage: "qrcode.viewfinder") { showScanner = true }
                     }
                 }
             }
-            .navigationTitle("Pi-hole Controls")
+            .navigationTitle(selectedServer?.name ?? "Pi-hole Controls")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if servers.count > 1, let server = selectedServer {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Server", selection: Binding(get: { server.id }, set: { selectedServerID = $0 })) {
+                            ForEach(servers) { Text($0.name).tag($0.id) }
+                        }
+                        .pickerStyle(.menu).font(.headline)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
             }
             .onAppear { reloadServers() }
+            .sheet(item: $newServer) { server in
+                ServerEditorView(server: server, isExisting: false, configurations: configurations,
+                    onSaved: { saved in
+                        selectedServerID = saved.id
+                        reloadServers()
+                    }, onDeleted: { _ in })
+            }
+            .onChange(of: selectedServerID) { _, id in
+                PiHoleWidgetRuntime.store.preferredServerID = id
+                WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind)
+            }
             .sheet(isPresented: $showSettings, onDismiss: {
                 if scanAfterSettings {
                     scanAfterSettings = false
@@ -89,6 +109,7 @@ struct ContentView: View {
                     reloadServers()
                 }, onDeleted: { server in
                     configurations.delete(server.id)
+                    PiHoleWidgetRuntime.store.removeStatus(for: server.id)
                     reloadServers()
                 }, onPair: {
                     scanAfterSettings = true
@@ -149,5 +170,7 @@ struct ContentView: View {
             selectedServerID = servers.first?.id
         }
         configurationRevision += 1
+        PiHoleWidgetRuntime.store.preferredServerID = selectedServerID
+        WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind)
     }
 }

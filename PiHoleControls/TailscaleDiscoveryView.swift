@@ -5,8 +5,8 @@ import SwiftUI
 struct TailscaleDiscoveryView: View {
     let host: String
     let onSelect: (String) -> Void
+    let onCancel: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var status: TailscaleDiscovery.Status?
     @State private var failure: String?
     @State private var selectedDeviceID: String?
@@ -25,13 +25,13 @@ struct TailscaleDiscoveryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Tailscale Pairing Address").font(.headline)
-            Text("Choose the device running Pi-hole. Only devices in your tailnet are shown, not VPN provider endpoints.")
-            Text("Your iPhone must be connected to Tailscale with access to this device. Your Mac's saved server stays unchanged.")
+            Text("Choose a Tailscale device").font(.headline)
+            Text("Select the device running Pi-hole. VPN provider endpoints are excluded.")
+            Text("Connect your iPhone to the same tailnet.")
                 .foregroundStyle(.secondary)
 
             HStack {
-                Button(isLoading ? "Reading Status..." : "Read Local Tailscale Status") {
+                Button(isLoading ? "Reading..." : "Find Devices") {
                     selectedDeviceID = nil
                     selectedAddress = ""
                     status = nil
@@ -45,7 +45,7 @@ struct TailscaleDiscoveryView: View {
 
             if let failure {
                 Text(failure).foregroundStyle(.red).textSelection(.enabled)
-                Text("Automatic discovery is unavailable for this attempt. In Terminal, run `tailscale status --json` (or `/Applications/Tailscale.app/Contents/MacOS/Tailscale status --json`) and manually enter your Pi-hole device's tailnet address in pairing. Open Tailscale yourself if needed. This app will not request elevation or change sandbox permissions.")
+                Text("Go Back to enter an address manually. You can find it in Tailscale or with `tailscale status --json`.")
                     .foregroundStyle(.secondary).textSelection(.enabled)
             }
 
@@ -74,35 +74,36 @@ struct TailscaleDiscoveryView: View {
                             deviceRow(device)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 220)
+                }.frame(height: 190)
             }
 
             if let selectedDevice {
-                Picker("Pairing Address", selection: $selectedAddress) {
-                    ForEach(TailscaleDiscovery.addresses(for: selectedDevice.peer), id: \.self) { address in
-                        Text(address).tag(address)
+                DisclosureGroup("Address options") {
+                    Picker("Address", selection: $selectedAddress) {
+                        ForEach(TailscaleDiscovery.addresses(for: selectedDevice.peer), id: \.self) { address in
+                            Text(address).tag(address)
+                        }
                     }
+                    .labelsHidden().frame(maxWidth: .infinity)
                 }
                 if let suggestion { Text(suggestion).textSelection(.enabled).font(.callout.monospaced()) }
                 else { Text("A safe pairing URL could not be constructed from the configured HTTP(S) address.").foregroundStyle(.red) }
-                Text("Connectivity has not been verified. Pi-hole must listen on this address and port; tailnet access rules must allow it. HTTPS still requires a certificate valid for the chosen address. No certificate bypass is transferred.")
+                Text("Confirm Pi-hole runs on this device. Connectivity is not tested; HTTPS still needs a valid certificate.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Back", action: onCancel)
                 Spacer()
                 Button("Use for Pairing") {
                     guard let suggestion else { return }
                     onSelect(suggestion)
-                    dismiss()
                 }
                 .disabled(suggestion == nil || status?.backendState != "Running" || isLoading)
             }
         }
         .font(.system(size: 12))
-        .padding(20)
-        .frame(width: 500)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: requestID) {
             guard requestID != nil else { return }
             defer { isLoading = false }
@@ -132,9 +133,9 @@ struct TailscaleDiscoveryView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(peer.displayName + (device.isSelf ? " (this Mac)" : "")).fontWeight(.medium)
                     Text([peer.online.map { $0 ? "Online" : "Offline" } ?? "Status unknown", peer.os ?? "OS unknown"].joined(separator: " | "))
-                    if let dns = addresses.first { Text(dns).textSelection(.enabled) }
-                    if match == .exact { Text("Matches configured tailnet address (not service verification)") }
-                    if match == .nameCandidate { Text("Name candidate only; confirm this device") }
+                    if let dns = addresses.first { Text(dns).lineLimit(2).foregroundStyle(.secondary) }
+                    if match == .exact { Text("Matches saved address").foregroundStyle(.blue) }
+                    if match == .nameCandidate { Text("Matching hostname").foregroundStyle(.blue) }
                     if addresses.isEmpty { Text("No usable tailnet address") }
                 }
                 .font(.caption)

@@ -69,6 +69,16 @@ public class ServerConfigurationStore {
     }
 
     public func retrieveToken(for server: ServerConfiguration) -> String? {
-        KeychainHelper.retrieve(key: server.tokenKeychainKey, accessGroup: keychainAccessGroup)
+        if let value = KeychainHelper.retrieve(key: server.tokenKeychainKey, accessGroup: keychainAccessGroup) { return value }
+        guard let group = keychainAccessGroup,
+              let legacy = KeychainHelper.retrieve(key: server.tokenKeychainKey) else { return nil }
+        // Keep legacy credentials intact if a shared-group write is unavailable.
+        try? KeychainHelper.save(key: server.tokenKeychainKey, value: legacy, accessGroup: group)
+        return legacy
+    }
+
+    public func deleteToken(for server: ServerConfiguration) throws {
+        try KeychainHelper.delete(key: server.tokenKeychainKey, accessGroup: keychainAccessGroup)
+        if keychainAccessGroup != nil { try KeychainHelper.delete(key: server.tokenKeychainKey) }
     }
 }

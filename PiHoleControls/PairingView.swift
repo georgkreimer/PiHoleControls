@@ -13,6 +13,7 @@ struct PairingView: View {
     @State private var errorMessage: String?
     @State private var hasRevealed = false
     @State private var configurationChanged = false
+    @State private var showTailnetPicker = false
 
     private var normalizedHost: String? {
         PiHoleClient(host: host.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -20,6 +21,38 @@ struct PairingView: View {
     }
 
     var body: some View {
+        Group {
+            if showTailnetPicker {
+                TailscaleDiscoveryView(host: host, onSelect: { address in
+                    host = address
+                    showTailnetPicker = false
+                }, onCancel: { showTailnetPicker = false })
+                .padding(16)
+            } else {
+                pairingContent
+            }
+        }
+        .frame(width: 300)
+        .background(.ultraThinMaterial)
+        .task(id: expiresAt) {
+            guard let expiresAt else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow)))
+                hideCode()
+            } catch { }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in hideCode() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in hideCode() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in hideCode() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { hideCode() } }
+        .onChange(of: store.host) { _, _ in settingsChanged() }
+        .onChange(of: host) { _, _ in hideCode() }
+        .onChange(of: store.token) { _, _ in settingsChanged() }
+        .onChange(of: store.allowSelfSignedCert) { _, _ in settingsChanged() }
+        .onDisappear { hideCode() }
+    }
+
+    private var pairingContent: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Button(action: onBack) {
@@ -33,8 +66,8 @@ struct PairingView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Pair iPhone")
                         .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    Text(normalizedHost ?? "Check your server address in Settings")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                    Text("Connect your iPhone")
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .textSelection(.disabled)
@@ -42,12 +75,25 @@ struct PairingView: View {
                 Spacer()
             }
 
-            TextField("Pairing server address", text: $host)
-                .textFieldStyle(.roundedBorder)
-            Text("This address is only for the iPhone. Your Mac's saved server is unchanged.")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("iPhone server address").font(.caption.weight(.medium))
+                    Spacer()
+                    Button("Tailscale...") {
+                        hideCode()
+                        showTailnetPicker = true
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityIdentifier("pairing-tailnet")
+                }
+                TextField("https://pi.hole", text: $host)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Pairing server address")
+            }
+            Text("Your Mac's saved address stays unchanged.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            Text("This QR code contains your current API token. Anyone who scans or photographs it can control your Pi-hole. Reveal it only in private.")
+            Text("This code contains your API credential. Reveal only in private.")
                 .font(.system(size: 12, weight: .medium, design: .rounded))
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -76,7 +122,7 @@ struct PairingView: View {
                     .privacySensitive()
 
                     if qrImage != nil, let expiresAt, context.date < expiresAt {
-                        Text("Scan in PiHoleControls on iPhone. Import expires in \(max(0, Int(ceil(expiresAt.timeIntervalSince(context.date)))))s.")
+                        Text("Scan in the iPhone app. Expires in \(max(0, Int(ceil(expiresAt.timeIntervalSince(context.date)))))s.")
                             .monospacedDigit()
                     } else {
                         Text("Hidden when you leave this app or after 5 minutes.")
@@ -86,13 +132,20 @@ struct PairingView: View {
                 .foregroundStyle(.secondary)
             }
 
-            Text("QR expiry only prevents import in this app. It does not revoke or expire the API token. To revoke access, change the credential in Pi-hole.")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
+            Text("The 5-minute import window does not expire your API credential.")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            DisclosureGroup("Pairing security") {
+                Text("Anyone who scans or photographs this code can control your Pi-hole. To revoke access, change the credential in Pi-hole.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+
             if configurationChanged {
-                Text("Server settings changed. Close this window and open Pair iPhone again.")
+                Text("Server settings changed. Go Back and open Pair iPhone again.")
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if let errorMessage {
@@ -114,24 +167,6 @@ struct PairingView: View {
             }
         }
         .padding(16)
-        .frame(width: 300)
-        .background(.ultraThinMaterial)
-        .task(id: expiresAt) {
-            guard let expiresAt else { return }
-            do {
-                try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow)))
-                hideCode()
-            } catch { /* Hiding or regenerating cancels the previous timeout. */ }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in hideCode() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in hideCode() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in hideCode() }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { hideCode() } }
-        .onChange(of: store.host) { _, _ in settingsChanged() }
-        .onChange(of: host) { _, _ in hideCode() }
-        .onChange(of: store.token) { _, _ in settingsChanged() }
-        .onChange(of: store.allowSelfSignedCert) { _, _ in settingsChanged() }
-        .onDisappear { hideCode() }
     }
 
     private func revealCode() {

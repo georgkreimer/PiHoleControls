@@ -67,6 +67,7 @@ final class PiHoleStore: ObservableObject {
     private var configurationID = UUID()
 
     var isConfigured: Bool { !host.isEmpty && !token.isEmpty }
+    var preferences: UserDefaults { defaults }
 
     /// Default client factory that creates real PiHoleClient instances
     static let defaultClientFactory: ClientFactory = { host, token, allowSelfSigned in

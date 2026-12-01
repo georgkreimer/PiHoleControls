@@ -41,8 +41,8 @@ xcodebuild test -scheme PiHoleControls -destination "platform=macOS" -only-testi
 
 Requires Xcode 26.1+ and macOS 26.1+ for the macOS app target. PiHoleKit separately
 supports macOS 14+ and iOS 17+. The iOS target is an unreleased companion with
-selected-server controls, statistics, server management and QR pairing; widgets
-remain pending.
+selected-server controls, statistics, server management, QR pairing, and interactive
+small/medium Home Screen widgets.
 
 ## Architecture Overview
 
@@ -54,7 +54,7 @@ macOS menu bar app that controls Pi-hole DNS blocking. Supports both Pi-hole v5 
 
 **PiHoleClient** (`PiHoleClient.swift`) — Stateless struct implementing `PiHoleClientProtocol`. Tries v6 endpoints first (`/api/dns/blocking`), falls back to v5 legacy API (`/admin/api.php`) on 404. Supports session-based auth (with CSRF), Bearer token, Token header, and query parameter auth modes. Sessions are cached in `PiHoleSessionCache` (a Swift actor with 25-min TTL) and auto-refreshed on 401/403.
 
-**StatusItemController** (`StatusItemController.swift`) — Owns the `NSStatusItem` and `NSPopover`. Left-click toggles blocking; right-click opens the popover. Uses a custom `StatusItemView` (AppKit `NSView`) for the menu bar icon with countdown timer overlay. Observes store via Combine.
+**StatusItemController** (`StatusItemController.swift`): Owns the `NSStatusItem` and `NSPopover`. Left-click toggles blocking; right-click opens the popover. Uses the native status button with cached 1x/2x bitmap images rendered from the existing SVG, including the countdown overlay. Deduplicates visible state updates. Creates popover content on demand and releases it after closing.
 
 **ContentView** (`ContentView.swift`) — SwiftUI popover with sliding navigation between status and settings views. Fixed 300pt width. Uses `HeightReader` to animate height transitions between views. Popover dismissal is threaded through a custom `dismissMenu` SwiftUI `EnvironmentKey`.
 
@@ -74,7 +74,7 @@ these types inside the app target after the package extraction.
 
 ### UI Layer
 
-Hybrid AppKit + SwiftUI. The menu bar icon is pure AppKit (`NSStatusItem` + custom `NSView`). The popover content and settings window are SwiftUI hosted in `NSHostingController`. The popover is dismissed via a closure injected through `MenuDismissEnvironment`.
+Hybrid AppKit + SwiftUI. The menu bar icon uses `NSStatusBarButton.image`, not a custom subview hierarchy: custom status-item snapshots caused a continuous AppKit redraw loop on macOS 27.2.1. The popover content and settings window are SwiftUI hosted in `NSHostingController`. The popover is dismissed via a closure injected through `MenuDismissEnvironment`. Keep the image cache bounded and do not keep hidden popover graphs or timers alive between openings.
 
 ### Testing
 
@@ -89,6 +89,26 @@ iOS UI tests use a Debug-simulator-only fixture scanner and unique preference
 suites. Do not enable fixture scanning on physical devices or in Release builds.
 Pairing confirmation uses an item-bound sheet with a non-optional payload and
 view-local certificate consent; avoid separate visibility and optional-data state.
+
+Widget actions use explicit pause/resume intents with captured server IDs, never
+invert cached status or silently fall back from a deleted selected server. App and
+extension share App Group preferences and the existing shared Keychain group;
+credentials never enter widget snapshots. Keep the combined widget network budget
+bounded, and mark cached status as last known on failures. The iOS icon is rendered
+from the existing Mac SVG using `swift scripts/render-ios-icon.swift`; do not replace
+the project's artwork with a generated logo.
+
+Use shared BlockingState labels across platforms. Unreachable or expired widget
+status must headline Status unavailable, with cached state secondary. Timeline
+entries include local freshness expiry even if WidgetKit delays network refresh.
+Mac settings share one layout and scroll only when screen height requires it;
+preserve the natural-height measurement and existing slide/resize animations.
+Widget composition must also be checked in the native Home Screen host, not just
+WidgetPreviewScreen. On a disposable simulator, opt into WidgetHomeScreenTests
+with `OTHER_SWIFT_FLAGS='$(inherited) -DPIHOLE_WIDGET_HOST_REVIEW'`; this build uses
+fixture-only widget data and never reads credentials or contacts a server.
+Keep relative date text and its surrounding words in one Text view: WidgetKit
+stretches standalone dynamic dates, so a separate "ago" can drift across the row.
 
 Pi-hole owns timed-disable expiry. Countdown expiry only refreshes status; it must
 not send an enable mutation. Requests capture their configuration identity so old

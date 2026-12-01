@@ -19,6 +19,16 @@ final class PairingFlowTests: XCTestCase {
         scan.tap()
     }
 
+    func testAddServerOpensEditorDirectly() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["Add a Server"].waitForExistence(timeout: 5))
+        app.buttons["Add a Server"].tap()
+        XCTAssertTrue(app.textFields["Server address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Name"].exists)
+        XCTAssertTrue(app.secureTextFields["API token or app password"].exists)
+        XCTAssertFalse(app.navigationBars["Settings"].exists)
+    }
+
     func testFirstScanShowsServerDetailsAndSaveAction() {
         let app = launch()
         scan(app)
