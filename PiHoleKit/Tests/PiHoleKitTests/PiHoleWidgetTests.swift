@@ -72,6 +72,29 @@ struct PiHoleWidgetTests {
         }
     }
 
+    @Test func pauseExpiresLocallyEvenAfterARefresh() async throws {
+        try await withStore { store, server in
+            var date = Date(timeIntervalSince1970: 1_000)
+            let expiry = date.addingTimeInterval(300)
+            let client = WidgetMockClient()
+            let service = PiHoleWidgetService(store: store, token: { _ in "fixture" },
+                clientFactory: { _, _ in client }, now: { date })
+            try await service.perform(.pause, serverID: server.id)
+            #expect(await client.reads == 0)
+            date.addTimeInterval(30)
+            let refreshed = await service.refresh(serverID: server.id)
+            #expect(refreshed?.expiresAt == expiry)
+            #expect(refreshed?.state(at: expiry.addingTimeInterval(-1)) == .paused)
+            #expect(refreshed?.state(at: expiry) == .unavailable)
+            #expect(await client.enables == 0)
+            date = expiry
+            let stillPaused = await service.refresh(serverID: server.id)
+            #expect(stillPaused?.pauseDeadline == nil)
+            #expect(stillPaused?.state(at: date) == .paused)
+            #expect(await client.enables == 0)
+        }
+    }
+
     @Test func resumeIsExplicitRatherThanInvertingCachedStatus() async throws {
         try await withStore { store, server in
             let client = WidgetMockClient()
@@ -147,7 +170,7 @@ struct PiHoleWidgetTests {
         try await withStore { store, server in
             let client = WidgetMockClient()
             let gate = WidgetGate()
-            await client.holdNextFetch(gate)
+            await client.holdNextRequest(gate)
             let service = PiHoleWidgetService(store: store, token: { _ in "fixture-token" }, clientFactory: { _, _ in client })
             let refresh = Task { await service.refresh(serverID: server.id) }
             await gate.waitUntilEntered()
@@ -163,7 +186,7 @@ struct PiHoleWidgetTests {
         try await withStore { store, server in
             let client = WidgetMockClient()
             let gate = WidgetGate()
-            await client.holdNextFetch(gate)
+            await client.holdNextRequest(gate)
             let service = PiHoleWidgetService(store: store, token: { _ in "fixture-token" }, clientFactory: { _, _ in client })
             let pause = Task { try await service.perform(.pause, serverID: server.id) }
             await gate.waitUntilEntered()
@@ -185,21 +208,25 @@ private actor WidgetMockClient: PiHoleClientProtocol {
     private var fetchGate: WidgetGate?
     func failRequests() { shouldFail = true }
     func delayRequests() { shouldDelay = true }
-    func holdNextFetch(_ gate: WidgetGate) { fetchGate = gate }
-    private func check() async throws {
-        if shouldDelay { try await Task.sleep(for: .seconds(60)) }
-        if shouldFail { throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "fixture-token"]) }
-    }
-    func fetchStatus(allowLegacyFallback: Bool) async throws -> Bool {
+    var reads = 0
+    func holdNextRequest(_ gate: WidgetGate) { fetchGate = gate }
+
+    func blocking(_ request: BlockingRequest) async throws -> Bool {
         let value = enabled
         let gate = fetchGate
         fetchGate = nil
         if let gate { await gate.enter() }
-        try await check()
-        return value
+        switch request {
+        case .status: reads += 1
+        case .resume: enables += 1
+        case .pause(let seconds): pauses.append(seconds)
+        }
+        if shouldDelay { try await Task.sleep(for: .seconds(60)) }
+        if shouldFail { throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "fixture-token"]) }
+        if request == .status { return value }
+        enabled = request == .resume
+        return enabled
     }
-    func enableBlocking() async throws { enables += 1; try await check(); enabled = true }
-    func disableBlocking(durationSeconds: Int?) async throws { pauses.append(durationSeconds); try await check(); enabled = false }
     func fetchSummary() async throws -> PiHoleSummary { PiHoleSummary(queriesToday: 0, blockedToday: 0, blockPercentage: 0) }
 }
 

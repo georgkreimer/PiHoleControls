@@ -16,10 +16,24 @@ A macOS menu bar app to control your Pi-hole server. Quickly enable/disable ad b
 - Choose a hostname-first Tailscale pairing address from your own tailnet
 - Native cached menu-bar rendering, with popover content loaded only while open
 
-Timed disables are scheduled on Pi-hole itself. The countdown is a display, not a
-client-side re-enable command, so closing the Mac app does not cancel the server timer.
+Pi-hole runs the pause timer, so you can quit the app without cancelling it.
+If a request times out, the app checks status rather than repeating the pause
+and potentially restarting the timer. When status is unknown, clicking the
+menu bar icon refreshes it without changing blocking.
 
-## What's New in v0.9
+## What's New in v0.10
+
+- The Mac popover slides and resizes without bouncing, respects Reduce Motion,
+  and stays the same height when a connection test succeeds.
+- Pause and Resume use Pi-hole's confirmation without a second request. A timeout
+  triggers a status check instead of repeating the command.
+- Switching servers discards late results from the previous connection. The Mac
+  app no longer rewrites saved credentials at startup.
+- In the iPhone beta, the dashboard remembers the selected server and keeps
+  controls available while statistics load. Widgets stop treating an expired
+  pause as current until Pi-hole confirms the status.
+
+### v0.9
 
 - Fixed a continuous Mac menu-bar redraw loop. In a local idle measurement, CPU
   fell from 47-65% to 0-0.2%, and physical memory footprint from about 45 MB to
@@ -84,8 +98,8 @@ service is listening. A different pairing origin does not inherit certificate by
 The iOS companion includes a selected-server dashboard, query statistics,
 pause/resume controls, date-based pause countdown, foreground refresh, and server
 add/edit/delete forms with connection testing. After confirming pairing, the
-dashboard connects to the selected server. Controls never toggle every server at
-once.
+dashboard connects to the selected server. It remembers that selection on
+relaunch. You can pause or resume while statistics are still loading.
 
 ### Home Screen Widgets
 
@@ -102,7 +116,8 @@ using a tailnet address. Status is periodically refreshed and includes its last
 update time; an unreachable or stale server headlines **Status unavailable**, with
 last-known data underneath and separate, explicit Pause and Resume recovery actions.
 Actions require an unlocked device, affect only the widget's server, and do not
-automatically retry timed pauses. Pi-hole itself owns the pause expiry.
+automatically retry timed pauses. At the known end of a timed pause, the widget
+stops treating the cached status as current. It does not assume blocking resumed.
 
 The iOS icon and widget mark reuse the Mac's existing Pi-hole SVG. Regenerate the
 opaque 1024-pixel iOS icon with `swift scripts/render-ios-icon.swift`.

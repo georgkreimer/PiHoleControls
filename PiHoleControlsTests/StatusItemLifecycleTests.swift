@@ -27,8 +27,14 @@ struct StatusItemLifecycleTests {
         #expect(controller.popover.contentViewController == nil)
         for _ in 0..<2 {
             controller.showPopover(relativeTo: anchor.bounds, of: anchor)
-            // Let the existing entrance and height animations finish before checking bounds.
-            try await Task.sleep(for: .milliseconds(700))
+            #expect(controller.popover.animates == !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            // Wait for native presentation and natural sizing, not a fixed animation delay.
+            for _ in 0..<100 {
+                if controller.popover.isShown,
+                   let view = controller.popover.contentViewController?.view,
+                   view.frame.width == 300, view.frame.height > 200 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
             #expect(controller.popover.isShown)
             let view = try #require(controller.popover.contentViewController?.view)
             #expect(view.frame.width == 300)

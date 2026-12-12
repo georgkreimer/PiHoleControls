@@ -67,6 +67,22 @@ struct PiHoleServerControllerTests {
         #expect(controller.errorMessage == nil)
     }
 
+    @Test func slowStatisticsDoNotBlockControls() async {
+        let client = ControllerMockClient()
+        let gate = ControllerGate()
+        await client.holdSummary(gate)
+        let controller = controller(client)
+        let poll = Task { await controller.refresh() }
+        await gate.waitUntilEntered()
+        #expect(!controller.isBusy)
+        await controller.perform(.pause(seconds: 300))
+        #expect(await client.disableCalls == [300])
+        await gate.release()
+        await poll.value
+        #expect(controller.isBlockingEnabled == false)
+        #expect(controller.summaryUpdatedAt != nil)
+    }
+
     @Test func statisticsFailureDoesNotEraseBlockingStatus() async {
         let client = ControllerMockClient()
         await client.setSummary(.success(summary))
@@ -84,38 +100,21 @@ struct PiHoleServerControllerTests {
     }
 
     @Test(arguments: [nil, 60] as [Int?])
-    func disablePublishesImmediatelyThenRefreshes(seconds: Int?) async {
+    func pauseAndResumeUseOnlyTheConfirmedWrite(seconds: Int?) async {
         let client = ControllerMockClient()
-        let gate = ControllerGate()
-        await client.holdStatus(gate)
         let date = Date(timeIntervalSince1970: 1_000)
         let controller = controller(client, now: { date })
-        let operation = Task { await controller.disable(seconds: seconds) }
-        await gate.waitUntilEntered()
+        await controller.disable(seconds: seconds)
         #expect(controller.isBlockingEnabled == false)
         #expect(controller.disableDeadline == seconds.map { date.addingTimeInterval(Double($0)) })
-        #expect(controller.isBusy)
         #expect(await client.disableCalls == [seconds])
-        await gate.release()
-        await operation.value
-        #expect(controller.isBlockingEnabled == false)
-        #expect(await client.summaryCalls == 1)
         #expect(!controller.isBusy)
-    }
-
-    @Test func enablePublishesImmediatelyAndClearsDeadline() async {
-        let client = ControllerMockClient()
-        let controller = controller(client)
-        await controller.disable(seconds: 60)
-        let gate = ControllerGate()
-        await client.holdStatus(gate)
-        let operation = Task { await controller.enable() }
-        await gate.waitUntilEntered()
+        await controller.enable()
         #expect(controller.isBlockingEnabled == true)
         #expect(controller.disableDeadline == nil)
-        await gate.release()
-        await operation.value
         #expect(await client.enableCalls == 1)
+        #expect(await client.statusCalls == 0)
+        #expect(await client.summaryCalls == 0)
         #expect(!controller.isBusy)
     }
 
@@ -140,6 +139,7 @@ struct PiHoleServerControllerTests {
         await controller.refresh()
         #expect(controller.isBlockingEnabled == false)
         #expect(await client.enableCalls == 0)
+        #expect(controller.disableDeadline == nil)
         await client.setStatus(.success(true))
         await controller.refresh()
         #expect(controller.isBlockingEnabled == true)
@@ -252,11 +252,13 @@ struct PiHoleServerControllerTests {
         #expect(!controller.isBusy)
     }
 
-    @Test func followUpStatusFailureIsUnavailable() async {
+    @Test func nextPollAfterConfirmedWriteCanInvalidateStatus() async {
         let client = ControllerMockClient()
-        await client.setStatus(.failure(URLError(.timedOut)))
         let controller = controller(client)
         await controller.enable()
+        #expect(controller.isBlockingEnabled == true)
+        await client.setStatus(.failure(URLError(.timedOut)))
+        await controller.refresh()
         #expect(controller.isBlockingEnabled == nil)
         #expect(controller.errorMessage != nil)
         #expect(!controller.isBusy)
@@ -339,10 +341,22 @@ private actor ControllerMockClient: PiHoleClientProtocol {
     func holdSummary(_ gate: ControllerGate) { summaryGate = gate }
     func holdMutation(_ gate: ControllerGate) { mutationGate = gate }
 
-    func fetchStatus(allowLegacyFallback: Bool) async throws -> Bool {
-        statusCalls += 1
-        await statusGate?.pause()
-        return try status.get()
+    func blocking(_ request: BlockingRequest) async throws -> Bool {
+        switch request {
+        case .status:
+            statusCalls += 1
+            await statusGate?.pause()
+            return try status.get()
+        case .pause(let seconds):
+            disableCalls.append(seconds)
+        case .resume:
+            enableCalls += 1
+        }
+        await mutationGate?.pause()
+        if let mutationError { throw mutationError }
+        let enabled = request == .resume
+        status = .success(enabled)
+        return enabled
     }
 
     func fetchSummary() async throws -> PiHoleSummary {
@@ -351,17 +365,4 @@ private actor ControllerMockClient: PiHoleClientProtocol {
         return try statistics.get()
     }
 
-    func enableBlocking() async throws {
-        enableCalls += 1
-        await mutationGate?.pause()
-        if let mutationError { throw mutationError }
-        if case .success = status { status = .success(true) }
-    }
-
-    func disableBlocking(durationSeconds: Int?) async throws {
-        disableCalls.append(durationSeconds)
-        await mutationGate?.pause()
-        if let mutationError { throw mutationError }
-        if case .success = status { status = .success(false) }
-    }
 }

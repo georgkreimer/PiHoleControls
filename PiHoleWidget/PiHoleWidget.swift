@@ -23,12 +23,9 @@ struct BlockingTimelineProvider: AppIntentTimelineProvider {
     func timeline(for configuration: SelectBlockingServerIntent, in context: Context) async -> Timeline<BlockingEntry> {
         let value = await entry(for: configuration)
         var entries = [value]
-        if let updatedAt = value.status?.updatedAt {
-            let expiry = updatedAt.addingTimeInterval(20 * 60)
-            if expiry > value.date {
-                // A local expiry entry also works when WidgetKit delays network refresh.
-                entries.append(BlockingEntry(date: expiry, status: value.status, pauseSeconds: value.pauseSeconds))
-            }
+        // Expire locally even when WidgetKit delays the next network refresh.
+        if let expiry = value.status?.expiresAt, expiry > value.date {
+            entries.append(BlockingEntry(date: expiry, status: value.status, pauseSeconds: value.pauseSeconds))
         }
         return Timeline(entries: entries, policy: .after(Date().addingTimeInterval(15 * 60)))
     }

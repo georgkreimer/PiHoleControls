@@ -10,15 +10,19 @@ import AppKit
 import ServiceManagement
 import PiHoleKit
 
+extension Animation {
+    static let panelNavigation = Animation.easeOut(duration: 0.30)
+    static let controlFeedback = Animation.easeOut(duration: 0.14)
+}
+
 // MARK: - Main Container View
 
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var store: PiHoleStore
     @Environment(\.dismissMenu) private var dismissMenu
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSettings = false
-    @State private var selectedDisableOption: DisableOption = .minutes(5)
-    @State private var appearAnimation = false
     @State private var statusHeight: CGFloat = 0
     @State private var settingsHeight: CGFloat = 0
 
@@ -28,88 +32,49 @@ struct ContentView: View {
         return min(max(active, 1), available)
     }
 
-
     var body: some View {
         ZStack(alignment: .topLeading) {
             // Status view
             StatusContentView(
                 store: store,
-                selectedDisableOption: $selectedDisableOption,
-                appearAnimation: $appearAnimation,
-                onSettingsTapped: { withAnimation(.easeOut(duration: 0.35)) { showSettings = true } },
+                onSettingsTapped: { showSettings = true },
                 onDisable: { dismissMenu?() }
             )
             .frame(width: 300)
             .fixedSize(horizontal: false, vertical: true)
             .background(HeightReader { statusHeight = $0 })
-            .offset(x: showSettings ? -300 : 0)
+            .offset(x: showSettings && !reduceMotion ? -300 : 0)
             .opacity(showSettings ? 0 : 1)
+            .disabled(showSettings)
+            .accessibilityHidden(showSettings)
 
             // Settings view
             ScrollView {
                 SettingsContentView(
                     store: store,
-                    onBack: { withAnimation(.easeOut(duration: 0.35)) { showSettings = false } }
+                    onBack: { showSettings = false }
                 )
                 .frame(width: 300)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(HeightReader { settingsHeight = $0 })
             }
+            .scrollBounceBehavior(.basedOnSize)
             .frame(width: 300, height: containerHeight)
-            .offset(x: showSettings ? 0 : 300)
+            .offset(x: showSettings || reduceMotion ? 0 : 300)
             .opacity(showSettings ? 1 : 0)
+            .allowsHitTesting(showSettings)
+            .accessibilityHidden(!showSettings)
         }
         .frame(width: 300, height: containerHeight, alignment: .top)
         .background(.ultraThinMaterial)
         .clipped()
-        .animation(.easeOut(duration: 0.35), value: showSettings)
-        .animation(.easeOut(duration: 0.35), value: containerHeight)
-        .onAppear {
-            syncDefaultSelection()
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) {
-                appearAnimation = true
-            }
-        }
-        .onChange(of: selectedDisableOption) {
-            store.defaultDisableMinutes = selectedDisableOption.minutesValue
-        }
-        // Keyboard shortcuts
-        .keyboardShortcut("e", modifiers: .command)
+        .animation(reduceMotion ? nil : .panelNavigation, value: showSettings)
+        .animation(reduceMotion ? nil : .panelNavigation, value: containerHeight)
         .background {
-            // Hidden buttons to capture keyboard shortcuts
-            Group {
-                Button("") {
-                    if !store.isLoading && store.isBlockingEnabled == false {
-                        store.enableBlocking()
-                    }
-                }
-                .keyboardShortcut("e", modifiers: .command)
-                .opacity(0)
-                
-                Button("") {
-                    if !store.isLoading && store.isBlockingEnabled == true {
-                        store.disableBlocking(durationSeconds: selectedDisableOption.durationSeconds)
-                        dismissMenu?()
-                    }
-                }
-                .keyboardShortcut("d", modifiers: .command)
-                .opacity(0)
-                
-                Button("") {
-                    store.refreshStatus()
-                }
+            Button("Refresh Status") { store.refreshStatus() }
                 .keyboardShortcut("r", modifiers: .command)
                 .opacity(0)
-            }
-        }
-    }
-
-    private func syncDefaultSelection() {
-        let minutes = max(store.defaultDisableMinutes, 0)
-        if minutes == 0 {
-            selectedDisableOption = .untilReenabled
-        } else {
-            selectedDisableOption = .minutes(minutes)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -139,10 +104,12 @@ private struct ViewHeightKey: PreferenceKey {
 
 private struct StatusContentView: View {
     @ObservedObject var store: PiHoleStore
-    @Binding var selectedDisableOption: DisableOption
-    @Binding var appearAnimation: Bool
     let onSettingsTapped: () -> Void
     let onDisable: () -> Void
+
+    // Routine polling should not replace a confirmed state with a loading screen.
+    private var isChecking: Bool { store.isLoading && store.isBlockingEnabled == nil }
+
     var body: some View {
         VStack(spacing: 0) {
             statusCard
@@ -173,24 +140,19 @@ private struct StatusContentView: View {
                     .fill(statusGlowGradient)
                     .frame(width: 80, height: 80)
                     .blur(radius: 20)
-                    .opacity(appearAnimation ? 0.6 : 0)
+                    .opacity(0.6)
 
-                ZStack {
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 64, height: 64)
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 64, height: 64)
 
-                    Circle()
-                        .strokeBorder(statusBorderGradient, lineWidth: 2)
-                        .frame(width: 64, height: 64)
+                Circle()
+                    .strokeBorder(statusBorderGradient, lineWidth: 2)
+                    .frame(width: 64, height: 64)
 
-                    statusIcon
-                        .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(statusIconGradient)
-                        .symbolEffect(.pulse, options: .repeating, isActive: store.isLoading)
-                }
-                .scaleEffect(appearAnimation ? 1 : 0.5)
-                .opacity(appearAnimation ? 1 : 0)
+                statusIcon
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(statusIconGradient)
             }
 
             VStack(spacing: 4) {
@@ -203,11 +165,6 @@ private struct StatusContentView: View {
                         Text(formatTime(remaining))
                             .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(statusIconGradient)
-                            .contentTransition(.numericText())
-                    } else if store.isLoading {
-                        Text("Checking status...")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
                     } else if let error = store.lastError {
                         Text(error)
                             .font(.system(size: 11, weight: .medium, design: .rounded))
@@ -220,11 +177,7 @@ private struct StatusContentView: View {
                     }
                 }
                 .frame(height: 28)
-                .animation(.easeOut(duration: 0.4), value: store.remainingDisableSeconds)
-                .animation(.easeOut(duration: 0.4), value: store.isLoading)
             }
-            .opacity(appearAnimation ? 1 : 0)
-            .offset(y: appearAnimation ? 0 : 10)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -243,60 +196,42 @@ private struct StatusContentView: View {
 
     private var actionSection: some View {
         VStack(spacing: 10) {
-            // Action button first
-            ZStack {
-                ActionButton(
-                    title: "Resume Blocking",
-                    icon: "shield.fill",
-                    style: .primary,
-                    isLoading: store.isLoading
-                ) {
-                    store.enableBlocking()
-                }
-                .opacity(store.isBlockingEnabled == false ? 1 : 0)
-                .allowsHitTesting(store.isBlockingEnabled == false)
-
-                ActionButton(
-                    title: "Pause Blocking",
-                    icon: "shield.slash.fill",
-                    style: .destructive,
-                    isLoading: store.isLoading
-                ) {
-                    store.disableBlocking(durationSeconds: selectedDisableOption.durationSeconds)
-                    onDisable()
-                }
-                .opacity(store.isBlockingEnabled == true ? 1 : 0)
-                .allowsHitTesting(store.isBlockingEnabled == true)
-
-                ActionButton(
-                    title: "Refresh Status",
-                    icon: "arrow.clockwise",
-                    style: .primary,
-                    isLoading: store.isLoading
-                ) {
-                    store.refreshStatus()
-                }
-                .opacity(store.isBlockingEnabled == nil ? 1 : 0)
-                .allowsHitTesting(store.isBlockingEnabled == nil)
+            let request = store.primaryAction
+            let label = actionLabel(request)
+            ActionButton(
+                title: label.title,
+                icon: label.icon,
+                style: store.isBlockingEnabled == true ? .destructive : .primary,
+                isLoading: store.isLoading
+            ) {
+                guard request == store.primaryAction, store.perform(request) != nil else { return }
+                if case .pause = request { onDisable() }
             }
+            .keyboardShortcut(label.shortcut)
+            .id(store.isBlockingEnabled)
+            .transition(.opacity)
 
-            // Duration picker below button
             HStack(spacing: 6) {
-                ForEach(DisableOption.allCases, id: \.self) { option in
+                ForEach(PiHoleStore.pauseMinutes, id: \.self) { minutes in
                     DurationPill(
-                        label: option.shortLabel,
-                        isSelected: selectedDisableOption == option,
-                        action: { selectedDisableOption = option }
+                        label: minutes == 0 ? "∞" : "\(minutes)m",
+                        isSelected: store.defaultDisableMinutes == minutes,
+                        action: { store.defaultDisableMinutes = minutes }
                     )
                     .disabled(store.isBlockingEnabled != true)
                 }
             }
             .opacity(store.isBlockingEnabled == true ? 1 : 0.4)
         }
-        .opacity(appearAnimation ? 1 : 0)
-        .offset(y: appearAnimation ? 0 : 15)
-        .animation(.spring(response: 0.5, dampingFraction: 0.7).delay(0.1), value: appearAnimation)
-        .animation(.easeOut(duration: 0.4), value: store.isBlockingEnabled)
+        .animation(.controlFeedback, value: store.isBlockingEnabled)
+    }
+
+    private func actionLabel(_ request: BlockingRequest) -> (title: String, icon: String, shortcut: KeyboardShortcut?) {
+        switch request {
+        case .status: ("Refresh Status", "arrow.clockwise", nil)
+        case .resume: ("Resume Blocking", "shield.fill", KeyboardShortcut("e", modifiers: .command))
+        case .pause: ("Pause Blocking", "shield.slash.fill", KeyboardShortcut("d", modifiers: .command))
+        }
     }
 
     // MARK: - Footer
@@ -314,7 +249,7 @@ private struct StatusContentView: View {
     // MARK: - Helpers
 
     private var statusIcon: Image {
-        if store.isLoading {
+        if isChecking {
             return Image(systemName: "arrow.trianglehead.2.counterclockwise.rotate.90")
         }
         guard let enabled = store.isBlockingEnabled else {
@@ -324,7 +259,7 @@ private struct StatusContentView: View {
     }
 
     private var statusTitle: String {
-        if store.isLoading { return "Checking" }
+        if isChecking { return "Checking status..." }
         return BlockingState(enabled: store.isBlockingEnabled).title
     }
 
@@ -356,7 +291,7 @@ private struct StatusContentView: View {
     }
 
     private var statusColor: Color {
-        if store.isLoading { return .blue }
+        if isChecking { return .blue }
         guard let enabled = store.isBlockingEnabled else { return .gray }
         return enabled ? .green : .orange
     }
@@ -373,16 +308,12 @@ private struct StatusContentView: View {
 struct SettingsContentView: View {
     @ObservedObject var store: PiHoleStore
     var onBack: (() -> Void)? = nil
-    @State private var testState: TestState = .idle
-    @State private var appearAnimation = false
+    @State var testResult: PiHoleStore.ConnectionTestResult?
+    @State var isTesting = false
     @State private var showSelfSignedWarning = false
     @State private var showPairing = false
     @AppStorage("showDockIcon") private var showDockIcon = false
     @AppStorage("launchAtLogin") private var launchAtLogin = false
-
-    enum TestState: Equatable {
-        case idle, loading, success, failure(String)
-    }
 
     var body: some View {
         Group {
@@ -411,8 +342,6 @@ struct SettingsContentView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
-            .opacity(appearAnimation ? 1 : 0)
-            .offset(y: appearAnimation ? 0 : 15)
 
             if let onBack {
                 Divider().opacity(0.5)
@@ -425,17 +354,14 @@ struct SettingsContentView: View {
             }
         }
         .onAppear {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) {
-                appearAnimation = true
-            }
             // Sync launch-at-login toggle with actual system state
             if !AppDelegate.isTesting {
                 launchAtLogin = SMAppService.mainApp.status == .enabled
             }
         }
-        .onChange(of: store.host) { _, _ in resetTestState() }
-        .onChange(of: store.token) { _, _ in resetTestState() }
-        .onChange(of: store.allowSelfSignedCert) { _, _ in resetTestState() }
+        .onChange(of: store.host) { testResult = nil }
+        .onChange(of: store.token) { testResult = nil }
+        .onChange(of: store.allowSelfSignedCert) { testResult = nil }
         .alert("Security Warning", isPresented: $showSelfSignedWarning) {
             Button("Enable Anyway", role: .destructive) {
                 store.allowSelfSignedCert = true
@@ -462,7 +388,7 @@ struct SettingsContentView: View {
                     )
                     .frame(width: 50, height: 50)
                     .blur(radius: 12)
-                    .opacity(appearAnimation ? 0.5 : 0)
+                    .opacity(0.5)
 
                 ZStack {
                     Circle()
@@ -490,8 +416,6 @@ struct SettingsContentView: View {
                             )
                         )
                 }
-                .scaleEffect(appearAnimation ? 1 : 0.5)
-                .opacity(appearAnimation ? 1 : 0)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -545,13 +469,22 @@ struct SettingsContentView: View {
                 )
             }
 
-            // Connection test result
-            PairingActions(isConfigured: store.isConfigured, onPair: {
-                showPairing = true
-            })
+            HStack {
+                PairingActions(isConfigured: store.isConfigured, onPair: { showPairing = true })
+                Spacer()
+                testFeedback
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .animation(.controlFeedback, value: isTesting)
+            }
 
-            testResultView
-                .frame(height: 36, alignment: .center)
+            // Keep the previous error's space during a retry, not on initial load.
+            if case .failure(let message) = testResult {
+                Label(String(message.prefix(80)), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(isTesting ? 0.5 : 1)
+            }
         }
         .padding(14)
         .background {
@@ -563,7 +496,6 @@ struct SettingsContentView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(.white.opacity(0.2), lineWidth: 1)
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: testState)
     }
 
     // MARK: - Options Card (preferences)
@@ -695,30 +627,20 @@ struct SettingsContentView: View {
 
     private var testButton: some View {
         Button {
-            testState = .loading
-            Task { await runConnectionTest() }
-        } label: {
-            ZStack {
-                // Invisible sizing label to prevent width jumps
-                Text("Testing...")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .opacity(0)
-
-                HStack(spacing: 5) {
-                    if testState == .loading {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.7)
-                    } else {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    Text(testState == .loading ? "Testing..." : "Test")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                }
+            isTesting = true
+            Task {
+                testResult = await store.testConnection()
+                isTesting = false
             }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Test")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
             .foregroundStyle(.white)
             .background {
                 Capsule()
@@ -732,79 +654,16 @@ struct SettingsContentView: View {
                     .shadow(color: .blue.opacity(0.3), radius: 4, y: 2)
             }
         }
-        .buttonStyle(.plain)
-        .disabled(testState == .loading)
+        .buttonStyle(RequestButtonStyle())
+        .disabled(isTesting)
     }
 
     @ViewBuilder
-    private var testResultView: some View {
-        switch testState {
-        case .idle:
-            EmptyView()
-
-        case .loading:
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Connecting...")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(.primary.opacity(0.8))
-            }
-            .frame(maxWidth: .infinity)
-
-        case .success:
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.green)
-                Text("Connected")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.green)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.green.opacity(0.15))
-            }
-
-        case .failure(let message):
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.red)
-                Text(message)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.red.opacity(0.9))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.red.opacity(0.15))
-            }
-        }
-    }
-
-    // MARK: - Helpers
-
-    @MainActor
-    private func runConnectionTest() async {
-        let result = await store.testConnection()
-        switch result {
-        case .success:
-            testState = .success
-        case .failure(let message):
-            testState = .failure(String(message.prefix(80)))
-        }
-    }
-
-    private func resetTestState() {
-        if testState != .idle {
-            testState = .idle
+    private var testFeedback: some View {
+        if isTesting {
+            Text("Connecting...").foregroundStyle(.secondary)
+        } else if case .success = testResult {
+            Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         }
     }
 }
@@ -855,7 +714,7 @@ private struct SettingsTextField: View {
                     .padding(.leading, 4)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isFocused)
+        .animation(.controlFeedback, value: isFocused)
     }
 }
 
@@ -920,7 +779,7 @@ private struct SettingsSecureField: View {
                 .strokeBorder(isFocused ? Color.blue.opacity(0.6) : Color.primary.opacity(0.15), lineWidth: 1)
         }
         .shadow(color: isFocused ? .blue.opacity(0.15) : .black.opacity(0.05), radius: 4, y: 2)
-        .animation(.easeInOut(duration: 0.2), value: isFocused)
+        .animation(.controlFeedback, value: isFocused)
     }
 }
 
@@ -950,12 +809,24 @@ private struct DurationPill: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.easeInOut(duration: 0.15), value: isSelected)
-        .animation(.easeInOut(duration: 0.15), value: isHovering)
+        .animation(.controlFeedback, value: isSelected)
+        .animation(.controlFeedback, value: isHovering)
     }
 }
 
 // MARK: - Action Button
+
+/// Lock immediately, but don't flash disabled styling for a fast local request.
+private struct RequestButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? -0.08 : 0)
+            .opacity(isEnabled ? 1 : 0.72)
+            .animation(.controlFeedback.delay(isEnabled ? 0 : 0.2), value: isEnabled)
+    }
+}
 
 private struct ActionButton: View {
     enum Style { case primary, destructive }
@@ -967,7 +838,6 @@ private struct ActionButton: View {
     let action: () -> Void
 
     @State private var isHovering = false
-    @State private var isPressed = false
 
     private var backgroundColor: Color {
         switch style {
@@ -996,25 +866,17 @@ private struct ActionButton: View {
                             endPoint: .bottom
                         )
                     )
-                    .shadow(color: backgroundColor.opacity(0.4), radius: isHovering ? 8 : 4, y: isHovering ? 4 : 2)
+                    .shadow(color: backgroundColor.opacity(isHovering ? 0.5 : 0.35), radius: 4, y: 2)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(.white.opacity(0.2), lineWidth: 1)
             }
-            .scaleEffect(isPressed ? 0.97 : 1)
-            .opacity(isLoading ? 0.7 : 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RequestButtonStyle())
         .disabled(isLoading)
         .onHover { isHovering = $0 }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in isPressed = true }
-                .onEnded { _ in isPressed = false }
-        )
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isHovering)
-        .animation(.spring(response: 0.2, dampingFraction: 0.6), value: isPressed)
+        .animation(.controlFeedback, value: isHovering)
     }
 }
 
@@ -1044,46 +906,7 @@ private struct FooterButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.easeInOut(duration: 0.15), value: isHovering)
-    }
-}
-
-// MARK: - Disable Option
-
-private enum DisableOption: Hashable, CaseIterable {
-    case minutes(Int)
-    case untilReenabled
-
-    var label: String {
-        switch self {
-        case .minutes(let m): return "\(m) minutes"
-        case .untilReenabled: return "Until re-enabled"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .minutes(let m): return "\(m)m"
-        case .untilReenabled: return "∞"
-        }
-    }
-
-    var durationSeconds: Int? {
-        switch self {
-        case .minutes(let m): return m * 60
-        case .untilReenabled: return nil
-        }
-    }
-
-    static var allCases: [DisableOption] {
-        [.minutes(5), .minutes(30), .minutes(60), .untilReenabled]
-    }
-
-    var minutesValue: Int {
-        switch self {
-        case .minutes(let m): return m
-        case .untilReenabled: return 0
-        }
+        .animation(.controlFeedback, value: isHovering)
     }
 }
 

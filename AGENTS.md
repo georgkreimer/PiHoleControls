@@ -50,7 +50,7 @@ macOS menu bar app that controls Pi-hole DNS blocking. Supports both Pi-hole v5 
 
 ### Core Components
 
-**PiHoleStore** (`PiHoleStore.swift`) — `@MainActor` ObservableObject that owns all UI state and settings. Manages auto-refresh polling (20s), network monitoring via `NWPathMonitor`, countdown timers for timed disable, and retry with exponential backoff. Accepts a `ClientFactory` closure for dependency injection in tests.
+**PiHoleStore** (`PiHoleStore.swift`): Main-actor Mac state, preferences, 20-second polling, network monitoring and countdown. Capture the client and reserve the operation before scheduling its task. Retry transient status reads only, never ambiguous writes.
 
 **PiHoleClient** (`PiHoleClient.swift`) — Stateless struct implementing `PiHoleClientProtocol`. Tries v6 endpoints first (`/api/dns/blocking`), falls back to v5 legacy API (`/admin/api.php`) on 404. Supports session-based auth (with CSRF), Bearer token, Token header, and query parameter auth modes. Sessions are cached in `PiHoleSessionCache` (a Swift actor with 25-min TTL) and auto-refreshed on 401/403.
 
@@ -110,6 +110,10 @@ fixture-only widget data and never reads credentials or contacts a server.
 Keep relative date text and its surrounding words in one Text view: WidgetKit
 stretches standalone dynamic dates, so a separate "ago" can drift across the row.
 
+Use `BlockingRequest` for status, pause and resume. The client validates the
+response against the requested change. Do not add a second read to confirm an
+already confirmed write or block a control on statistics. Widget cache freshness
+ends at the earlier of the known pause deadline and the 20-minute age limit.
 Pi-hole owns timed-disable expiry. Countdown expiry only refreshes status; it must
 not send an enable mutation. Requests capture their configuration identity so old
 results cannot overwrite a new server's UI state.

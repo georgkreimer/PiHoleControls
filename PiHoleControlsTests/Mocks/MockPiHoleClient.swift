@@ -16,7 +16,6 @@ final class MockPiHoleClient: PiHoleClientProtocol {
     var summaryToReturn: PiHoleSummary = PiHoleSummary(queriesToday: 0, blockedToday: 0, blockPercentage: 0)
     var errorToThrow: Error?
     var onFetch: (() async throws -> Bool)?
-    private(set) var lastAllowLegacyFallback: Bool?
 
     // Call tracking
     private(set) var fetchStatusCallCount = 0
@@ -25,29 +24,20 @@ final class MockPiHoleClient: PiHoleClientProtocol {
     private(set) var fetchSummaryCallCount = 0
     private(set) var lastDisableDuration: Int?
 
-    func fetchStatus(allowLegacyFallback: Bool) async throws -> Bool {
-        fetchStatusCallCount += 1
-        lastAllowLegacyFallback = allowLegacyFallback
-        if let onFetch { return try await onFetch() }
-        if let error = errorToThrow {
-            throw error
+    func blocking(_ request: BlockingRequest) async throws -> Bool {
+        switch request {
+        case .status:
+            fetchStatusCallCount += 1
+            if let onFetch { return try await onFetch() }
+        case .resume:
+            enableBlockingCallCount += 1
+        case .pause(let seconds):
+            disableBlockingCallCount += 1
+            lastDisableDuration = seconds
         }
+        if let errorToThrow { throw errorToThrow }
+        if request != .status { statusToReturn = request == .resume }
         return statusToReturn
-    }
-
-    func enableBlocking() async throws {
-        enableBlockingCallCount += 1
-        if let error = errorToThrow {
-            throw error
-        }
-    }
-
-    func disableBlocking(durationSeconds: Int?) async throws {
-        disableBlockingCallCount += 1
-        lastDisableDuration = durationSeconds
-        if let error = errorToThrow {
-            throw error
-        }
     }
 
     func fetchSummary() async throws -> PiHoleSummary {

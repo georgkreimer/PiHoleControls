@@ -53,6 +53,86 @@ struct PiHoleClientRequestTests {
         return try JSONSerialization.jsonObject(with: data) as! [String: Any]
     }
 
+    @Test func sessionIsReusedAndOnlyRejectedSessionsAreRenewed() async throws {
+        var log: [String] = []
+        var logins = 0
+        let client = client { request in
+            if request.url!.path == "/api/auth" {
+                logins += 1
+                log.append("login")
+                return (200, #"{"session":{"valid":true,"sid":"id\#(logins)","csrf":"secret"}}"#)
+            }
+            #expect(request.value(forHTTPHeaderField: "X-CSRF-Token") == "secret")
+            #expect(request.value(forHTTPHeaderField: "Cookie")?.contains("sid=id\(logins)") == true)
+            log.append(request.httpMethod!)
+            return log.count == 3 ? (401, "{}") : (200, #"{"blocking":"enabled"}"#)
+        }
+        try await client.enableBlocking()
+        #expect(try await client.fetchStatus())
+        #expect(log == ["login", "POST", "GET", "login", "GET"])
+    }
+
+    @Test func unknownLegacyStatusIsNotPaused() async {
+        let client = client { request in
+            request.url!.path == "/admin/api.php" ? (200, #"{"status":"unknown"}"#) : (404, "{}")
+        }
+        await #expect(throws: PiHoleClient.PiHoleError.self) { try await client.fetchStatus() }
+    }
+
+    @Test(arguments: [0, -1])
+    func invalidPauseCannotBecomeIndefinite(seconds: Int) async {
+        let client = client { _ in
+            Issue.record("Invalid pause reached transport")
+            return (200, #"{"blocking":"disabled"}"#)
+        }
+        await #expect(throws: PiHoleClient.PiHoleError.self) { try await client.disableBlocking(durationSeconds: seconds) }
+    }
+
+    @Test(arguments: ["enabled", "unknown"])
+    func v6PauseNeedsExplicitConfirmation(value: String) async {
+        let client = client { request in
+            request.url!.path == "/api/auth" ? (404, "{}") : (200, #"{"blocking":"\#(value)"}"#)
+        }
+        await #expect(throws: PiHoleClient.PiHoleError.self) { try await client.disableBlocking(durationSeconds: 300) }
+    }
+
+    @MainActor
+    @Test func dashboardAndWidgetUseOnlyConfirmedWritesAfterLogin() async throws {
+        var requests: [String] = []
+        let client = client { request in
+            requests.append("\(request.httpMethod!) \(request.url!.path)")
+            if request.url!.path == "/api/auth" {
+                return (200, #"{"session":{"valid":true,"sid":"fixture","csrf":"fixture"}}"#)
+            }
+            guard request.url!.path == "/api/dns/blocking", request.httpMethod == "POST" else {
+                throw URLError(.badURL)
+            }
+            let body = try jsonBody(request)
+            if body["blocking"] as? Bool == true {
+                #expect(body["timer"] is NSNull)
+                return (200, #"{"blocking":"enabled","timer":null}"#)
+            }
+            #expect(body["timer"] as? Int == 300)
+            return (200, #"{"blocking":"disabled","timer":300}"#)
+        }
+        let suite = "PiHoleControls.Flow.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let configs = ServerConfigurationStore(suiteName: suite)
+        let server = ServerConfiguration(name: "Fixture", host: "https://fixture.invalid")
+        configs.add(server)
+        let store = PiHoleWidgetStore(defaults: defaults, configurations: configs)
+        let dashboard = PiHoleServerController(clientFactory: { _, _, _ in client })
+        dashboard.configure(server: server, token: "fixture")
+        await dashboard.perform(.pause(seconds: store.defaultPauseSeconds))
+        #expect(dashboard.isBlockingEnabled == false)
+        let widget = PiHoleWidgetService(store: store, token: { _ in "fixture" },
+                                         clientFactory: { _, _ in client })
+        try await widget.perform(.resume, serverID: server.id)
+        #expect(store.status(for: server)?.isBlockingEnabled == true)
+        #expect(requests == ["POST /api/auth", "POST /api/dns/blocking", "POST /api/dns/blocking"])
+    }
+
     @Test func timedDisableUsesServerTimer() async throws {
         let client = client { request in
             if request.url!.path == "/api/auth" { return (404, "{}") }

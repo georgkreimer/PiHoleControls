@@ -5,6 +5,32 @@ import Testing
 
 @MainActor
 struct PairingLayoutTests {
+    @Test(arguments: [300.0, 360.0])
+    func connectionFeedbackKeepsControlsInPlace(width: CGFloat) throws {
+        let suite = "PiHoleControls.ConnectionLayout.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PiHoleStore(defaults: defaults,
+            tokenStorage: TokenStorage(load: { "fixture" }, save: { _ in }), monitorNetwork: false)
+        store.host = "https://fixture.invalid"
+
+        func height(_ result: PiHoleStore.ConnectionTestResult?, busy: Bool = false) -> CGFloat {
+            let settings = SettingsContentView(store: store, onBack: width == 300 ? {} : nil,
+                                               testResult: result, isTesting: busy)
+                .defaultAppStorage(defaults)
+                .frame(width: width)
+                .fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: settings).fittingSize.height
+        }
+
+        let initial = height(nil)
+        #expect(initial > 300)
+        #expect(height(nil, busy: true) == initial)
+        #expect(height(.success) == initial)
+        let failure = PiHoleStore.ConnectionTestResult.failure("Connection timed out. Check the server and try again.")
+        #expect(height(failure, busy: true) == height(failure))
+    }
+
     @Test func settingsAndTailnetLayoutsStayWithinTheirSurfaces() async throws {
         let suite = "PiHoleControls.SettingsLayout.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -29,7 +55,7 @@ struct PairingLayoutTests {
             tokenStorage: TokenStorage(load: { nil }, save: { _ in }), monitorNetwork: false)
         store.host = "https://pihole.example.ts.net"
         store.token = "fixture-only"
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
         try await capture(ContentView().environmentObject(store).defaultAppStorage(defaults),
                           name: "status", width: 300)
     }

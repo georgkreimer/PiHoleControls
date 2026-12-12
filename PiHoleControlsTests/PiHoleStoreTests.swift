@@ -44,7 +44,7 @@ struct PiHoleStoreTests {
         mock.statusToReturn = true
         let store = makeStore(mockClient: mock)
 
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
 
         #expect(store.isBlockingEnabled == true)
         #expect(store.lastError == nil)
@@ -57,7 +57,7 @@ struct PiHoleStoreTests {
         mock.statusToReturn = false
         let store = makeStore(mockClient: mock)
 
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
 
         #expect(store.isBlockingEnabled == false)
         #expect(store.lastError == nil)
@@ -74,7 +74,7 @@ struct PiHoleStoreTests {
         )
         let store = makeStore(mockClient: mock)
 
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
 
         #expect(store.lastError != nil)
         #expect(store.lastError?.contains("500") == true)
@@ -100,7 +100,7 @@ struct PiHoleStoreTests {
         )
         let store = makeStore(mockClient: mock)
 
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
 
         #expect(store.isLoading == false)
         #expect(mock.fetchStatusCallCount == 1)
@@ -152,7 +152,7 @@ struct PiHoleStoreTests {
         let store = makeStore(mockClient: mock)
         store.isBlockingEnabled = false
 
-        await store.enableBlockingAsync()
+        await store.perform(.resume)?.value
 
         #expect(store.isBlockingEnabled == true)
         #expect(mock.enableBlockingCallCount >= 1)
@@ -164,11 +164,52 @@ struct PiHoleStoreTests {
         let store = makeStore(mockClient: mock)
         store.isBlockingEnabled = true
 
-        await store.disableBlockingAsync(durationSeconds: 300)
+        await store.perform(.pause(seconds: 300))?.value
 
         #expect(store.isBlockingEnabled == false)
         #expect(mock.disableBlockingCallCount >= 1)
         #expect(mock.lastDisableDuration == 300)
+    }
+
+    @Test(arguments: [true, false])
+    func ambiguousWriteIsNeverReplayed(pause: Bool) async {
+        let mock = MockPiHoleClient()
+        let store = makeStore(mockClient: mock)
+        store.isBlockingEnabled = pause
+        mock.errorToThrow = URLError(.timedOut)
+        await store.toggleBlocking()?.value
+        #expect(mock.disableBlockingCallCount + mock.enableBlockingCallCount == 1)
+        #expect(store.isBlockingEnabled == nil)
+        #expect(store.remainingDisableSeconds == nil)
+        #expect(store.lastError != nil)
+        mock.errorToThrow = nil
+        await store.toggleBlocking()?.value
+        #expect(mock.fetchStatusCallCount == 1)
+        #expect(mock.disableBlockingCallCount + mock.enableBlockingCallCount == 1)
+    }
+
+    @Test func queuedPauseCannotMoveToAnotherHost() async {
+        let mock = MockPiHoleClient()
+        let store = makeStore(mockClient: mock)
+        store.isBlockingEnabled = true
+        let first = store.toggleBlocking()
+        let duplicate = store.toggleBlocking()
+        store.host = "https://replacement.invalid"
+        await first?.value
+        await duplicate?.value
+        #expect(duplicate == nil)
+        #expect(mock.disableBlockingCallCount == 0)
+        #expect(store.isBlockingEnabled == nil)
+    }
+
+    @Test func failedReadInvalidatesEarlierStatus() async {
+        let mock = MockPiHoleClient()
+        let store = makeStore(mockClient: mock)
+        await store.refreshStatus()?.value
+        mock.errorToThrow = URLError(.timedOut)
+        await store.refreshStatus()?.value
+        #expect(store.isBlockingEnabled == nil)
+        #expect(store.lastError != nil)
     }
 
     // MARK: - Configuration Tests
@@ -215,12 +256,61 @@ struct PiHoleStoreTests {
         #expect(mock.enableBlockingCallCount == 0)
     }
 
-    @Test func connectionTestSupportsLegacy() async {
+    @Test func connectionTestReadsStatusOnly() async {
         let mock = MockPiHoleClient()
         let store = makeStore(mockClient: mock)
         let result = await store.testConnection()
         guard case .success = result else { Issue.record("Connection failed"); return }
-        #expect(mock.lastAllowLegacyFallback == true)
+        #expect(mock.fetchStatusCallCount == 1)
+        #expect(mock.enableBlockingCallCount + mock.disableBlockingCallCount == 0)
+    }
+
+    @Test func startupNeverWritesAnExistingCredential() {
+        let storage = TestStorage()
+        storage.defaults.set("old", forKey: "piholeToken")
+        let store = PiHoleStore(defaults: storage.defaults, tokenStorage: TokenStorage(
+            load: { "current" }, save: { _ in Issue.record("Unexpected Keychain write") }
+        ), monitorNetwork: false)
+        #expect(store.token == "current")
+        #expect(storage.defaults.string(forKey: "piholeToken") == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func legacyCredentialMovesOnceAndOnlyAfterSave(fails: Bool) {
+        let storage = TestStorage()
+        storage.defaults.set("old", forKey: "piholeToken")
+        var loads = 0
+        var saves = 0
+        let store = PiHoleStore(defaults: storage.defaults, tokenStorage: TokenStorage(
+            load: { loads += 1; return storage.token },
+            save: { value in
+                saves += 1
+                if fails { throw URLError(.cannotWriteToFile) }
+                storage.token = value
+            }
+        ), monitorNetwork: false)
+        #expect(loads == 1)
+        #expect(saves == 1)
+        #expect(storage.defaults.string(forKey: "piholeToken") == (fails ? "old" : nil))
+        #expect(store.token == (fails ? "" : "old"))
+    }
+
+    @Test(arguments: [0, 5, 30, 60, -1, Int.max])
+    func savedPauseDrivesOneConfirmedWrite(minutes: Int) async {
+        let storage = TestStorage()
+        storage.defaults.set(minutes, forKey: "defaultDisableMinutes")
+        storage.defaults.set("https://fixture.invalid", forKey: "piholeHost")
+        let mock = MockPiHoleClient()
+        let store = PiHoleStore(clientFactory: { _, _, _ in mock }, defaults: storage.defaults,
+            tokenStorage: TokenStorage(load: { "fixture" }, save: { _ in }), monitorNetwork: false)
+        store.isBlockingEnabled = true
+        await store.toggleBlocking()?.value
+        let valid = [0, 5, 30, 60].contains(minutes) ? minutes : 5
+        #expect(mock.lastDisableDuration == (valid == 0 ? nil : valid * 60))
+        #expect(mock.disableBlockingCallCount == 1)
+        #expect(mock.fetchStatusCallCount == 0)
+        #expect(store.isBlockingEnabled == false)
+        store.host = ""
     }
 
     @Test func storesUseIndependentPreferencesAndTokens() {
@@ -256,10 +346,10 @@ struct PiHoleStoreTests {
             monitorNetwork: false, now: { storage.now })
         store.host = "https://first.invalid"
         store.token = "fixture"
-        await store.disableBlockingAsync(durationSeconds: 300)
+        await store.perform(.pause(seconds: 300))?.value
         storage.now.addTimeInterval(301)
         store.updateDisableCountdown()
-        await store.refreshStatus().value
+        await store.refreshStatus()?.value
         #expect(mock.enableBlockingCallCount == 0)
         #expect(store.remainingDisableSeconds == nil)
         store.host = "https://second.invalid"
@@ -285,7 +375,7 @@ struct PiHoleStoreTests {
         store.host = "https://new.invalid"
         mock.onFetch = nil
         mock.statusToReturn = false
-        await store.refreshStatusAsync()
+        await store.refreshStatus()?.value
         finish?.resume(returning: true)
         // Wait for the old task, not a wall-clock delay.
         await oldRefresh?.value

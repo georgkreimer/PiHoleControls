@@ -18,9 +18,10 @@ struct DashboardPreviewScreen: View {
 private actor DashboardFixtureClient: PiHoleClientProtocol {
     static let shared = DashboardFixtureClient()
     private var enabled = true
-    func fetchStatus(allowLegacyFallback: Bool) async throws -> Bool { enabled }
-    func enableBlocking() async throws { enabled = true }
-    func disableBlocking(durationSeconds: Int?) async throws { enabled = false }
+    func blocking(_ request: BlockingRequest) async throws -> Bool {
+        if request != .status { enabled = request == .resume }
+        return enabled
+    }
     func fetchSummary() async throws -> PiHoleSummary {
         PiHoleSummary(queriesToday: 54_321, blockedToday: 12_345, blockPercentage: 22.7)
     }

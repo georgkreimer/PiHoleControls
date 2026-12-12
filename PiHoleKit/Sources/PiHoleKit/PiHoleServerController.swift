@@ -7,9 +7,11 @@ import Observation
 public final class PiHoleServerController {
     public private(set) var isBlockingEnabled: Bool?
     public private(set) var summary: PiHoleSummary?
+    public private(set) var summaryUpdatedAt: Date?
     public private(set) var errorMessage: String?
     public private(set) var summaryError: String?
     public private(set) var isBusy = false
+    public private(set) var isRefreshingSummary = false
     /// A display estimate only. Pi-hole, not the UI, owns timed-disable expiry.
     public private(set) var disableDeadline: Date?
 
@@ -34,33 +36,32 @@ public final class PiHoleServerController {
         client = clientFactory(server.host, token, server.allowSelfSignedCert)
         isBlockingEnabled = nil
         summary = nil
+        summaryUpdatedAt = nil
         errorMessage = nil
         summaryError = nil
         isBusy = false
+        isRefreshingSummary = false
         disableDeadline = nil
     }
 
     public func refresh() async {
-        await perform(.refresh)
+        guard !isBusy else { return }
+        let context = generation
+        await perform(.status)
+        if context == generation { await refreshSummary() }
     }
 
     public func enable() async {
-        await perform(.enable)
+        await perform(.resume)
     }
 
     public func disable(seconds: Int?) async {
-        await perform(.disable(seconds))
+        await perform(.pause(seconds: seconds))
     }
 
-    private enum Operation {
-        case refresh
-        case enable
-        case disable(Int?)
-    }
-
-    private func perform(_ operation: Operation) async {
+    public func perform(_ operation: BlockingRequest) async {
         guard !isBusy else { return }
-        if case .disable(let seconds) = operation, let seconds, seconds <= 0 {
+        if case .pause(let seconds?) = operation, seconds <= 0 {
             errorMessage = Self.localized("Choose a disable duration greater than zero, or disable indefinitely.")
             return
         }
@@ -81,38 +82,10 @@ public final class PiHoleServerController {
 
         do {
             try Task.checkCancellation()
-            switch operation {
-            case .refresh:
-                break
-            case .enable:
-                try await client.enableBlocking()
-                guard context == generation else { return }
-                isBlockingEnabled = true
-                disableDeadline = nil
-            case .disable(let seconds):
-                try await client.disableBlocking(durationSeconds: seconds)
-                guard context == generation else { return }
-                isBlockingEnabled = false
-                disableDeadline = seconds.map { now().addingTimeInterval(Double($0)) }
-            }
-        } catch {
-            guard context == generation else { return }
-            isBlockingEnabled = nil
-            disableDeadline = nil
-            errorMessage = Self.message(for: error)
-            return
-        }
-
-        await refresh(client: client, context: context)
-    }
-
-    private func refresh(client: any PiHoleClientProtocol, context: UUID) async {
-        do {
-            let enabled = try await client.fetchStatus(allowLegacyFallback: true)
+            let enabled = try await client.blocking(operation)
             guard context == generation else { return }
             isBlockingEnabled = enabled
-            errorMessage = nil
-            if enabled { disableDeadline = nil }
+            disableDeadline = operation.deadline(afterConfirmation: enabled, at: now(), previous: disableDeadline)
         } catch {
             guard context == generation else { return }
             isBlockingEnabled = nil
@@ -120,14 +93,24 @@ public final class PiHoleServerController {
             errorMessage = Self.message(for: error)
         }
 
+    }
+
+    // Statistics must never hold the blocking control's busy flag.
+    public func refreshSummary() async {
+        guard let client, !isRefreshingSummary, !Task.isCancelled else { return }
+        let context = generation
+        isRefreshingSummary = true
+        defer { if context == generation { isRefreshingSummary = false } }
         do {
             let statistics = try await client.fetchSummary()
             guard context == generation else { return }
             summary = statistics
+            summaryUpdatedAt = now()
             summaryError = nil
         } catch {
             guard context == generation else { return }
             summary = nil
+            summaryUpdatedAt = nil
             summaryError = Self.message(for: error)
         }
     }

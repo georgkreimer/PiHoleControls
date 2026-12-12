@@ -5,6 +5,10 @@ public enum PiHoleShared {
     public static let widgetKind = "PiHoleBlockingWidget"
     public static let pauseDurationKey = "defaultPauseSeconds"
     public static let pauseDurations = [60, 300, 900, 1800, 3600]
+
+    public static func validatedPause(_ seconds: Int) -> Int {
+        pauseDurations.contains(seconds) ? seconds : 300
+    }
 }
 
 public struct PiHoleWidgetStatus: Codable, Equatable, Sendable {
@@ -12,16 +16,25 @@ public struct PiHoleWidgetStatus: Codable, Equatable, Sendable {
     public let isBlockingEnabled: Bool?
     public let updatedAt: Date?
     public let issue: Issue?
+    public let pauseDeadline: Date?
+
+    public var expiresAt: Date? {
+        guard issue == nil, let updatedAt else { return nil }
+        let staleAt = updatedAt.addingTimeInterval(20 * 60)
+        return min(pauseDeadline ?? staleAt, staleAt)
+    }
 
     public enum Issue: String, Codable, Sendable {
         case unreachable, credentialUnavailable
     }
 
-    public init(server: ServerConfiguration, isBlockingEnabled: Bool?, updatedAt: Date?, issue: Issue? = nil) {
+    public init(server: ServerConfiguration, isBlockingEnabled: Bool?, updatedAt: Date?,
+                issue: Issue? = nil, pauseDeadline: Date? = nil) {
         self.server = server
         self.isBlockingEnabled = isBlockingEnabled
         self.updatedAt = updatedAt
         self.issue = issue
+        self.pauseDeadline = isBlockingEnabled == false ? pauseDeadline : nil
     }
 }
 
@@ -35,14 +48,8 @@ public final class PiHoleWidgetStore {
     }
 
     public var defaultPauseSeconds: Int {
-        get {
-            let value = defaults.integer(forKey: PiHoleShared.pauseDurationKey)
-            return PiHoleShared.pauseDurations.contains(value) ? value : 300
-        }
-        set {
-            defaults.set(PiHoleShared.pauseDurations.contains(newValue) ? newValue : 300,
-                         forKey: PiHoleShared.pauseDurationKey)
-        }
+        get { PiHoleShared.validatedPause(defaults.integer(forKey: PiHoleShared.pauseDurationKey)) }
+        set { defaults.set(PiHoleShared.validatedPause(newValue), forKey: PiHoleShared.pauseDurationKey) }
     }
 
     public var preferredServerID: UUID? {
@@ -62,6 +69,26 @@ public final class PiHoleWidgetStore {
               let cached = try? JSONDecoder().decode(PiHoleWidgetStatus.self, from: data),
               cached.server == server else { return nil }
         return cached
+    }
+
+    @discardableResult
+    public func record(_ request: BlockingRequest, enabled: Bool, server: ServerConfiguration,
+                       at date: Date) -> PiHoleWidgetStatus {
+        let deadline = request.deadline(afterConfirmation: enabled, at: date,
+                                        previous: status(for: server)?.pauseDeadline)
+        let updated = PiHoleWidgetStatus(server: server, isBlockingEnabled: enabled, updatedAt: date,
+                                         pauseDeadline: deadline)
+        save(updated)
+        return updated
+    }
+
+    @discardableResult
+    public func recordFailure(_ server: ServerConfiguration, issue: PiHoleWidgetStatus.Issue) -> PiHoleWidgetStatus {
+        let cached = status(for: server)
+        let failed = PiHoleWidgetStatus(server: server, isBlockingEnabled: cached?.isBlockingEnabled,
+                                        updatedAt: cached?.updatedAt, issue: issue, pauseDeadline: cached?.pauseDeadline)
+        save(failed)
+        return failed
     }
 
     public func save(_ status: PiHoleWidgetStatus) {

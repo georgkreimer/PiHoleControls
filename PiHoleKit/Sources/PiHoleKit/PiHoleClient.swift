@@ -27,12 +27,6 @@ public struct PiHoleClient: Sendable {
         let tokenLooksLikeAppPassword: Bool
     }
 
-    private enum LegacyAction: String {
-        case statusRefresh = "status refresh"
-        case enableBlocking = "enable blocking"
-        case disableBlocking = "disable blocking"
-    }
-
     private enum AuthMode {
         case bearer
         case queryToken
@@ -41,10 +35,7 @@ public struct PiHoleClient: Sendable {
         case none
     }
 
-    private struct SessionAuth {
-        let sid: String
-        let csrf: String?
-    }
+    private typealias SessionAuth = PiHoleSessionCache.Session
 
     private var sessionCacheKey: String {
         let raw = "\(baseURL.absoluteString)|\(token)"
@@ -52,118 +43,35 @@ public struct PiHoleClient: Sendable {
         return hash.map { String(format: "%02x", $0) }.joined()
     }
 
-    private func cachedSession() async -> SessionAuth? {
-        if let cached = await PiHoleSessionCache.shared.get(key: sessionCacheKey) {
-            return SessionAuth(sid: cached.sid, csrf: cached.csrf)
-        }
-        return nil
-    }
-
-    private var tokenLooksLikeLegacyToken: Bool {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count == 32 else { return false }
-        let hexDigits = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        return trimmed.unicodeScalars.allSatisfy { hexDigits.contains($0) }
-    }
-
-    private var tokenLooksLikeAppPassword: Bool {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if tokenLooksLikeLegacyToken { return false }
-        return trimmed.count >= 40
-    }
-
     private func legacyDiagnosticsIfNeeded(
         statusCode: Int,
-        action: LegacyAction
+        action: BlockingRequest
     ) -> LegacyErrorDiagnostics? {
         guard statusCode == 500 else { return nil }
+        let description = switch action {
+        case .status: "status refresh"
+        case .resume: "enable blocking"
+        case .pause: "disable blocking"
+        }
         return LegacyErrorDiagnostics(
             method: "GET",
             endpoint: "admin/api.php",
             statusCode: statusCode,
-            action: action.rawValue,
+            action: description,
             authMode: "query token",
-            tokenLooksLikeAppPassword: tokenLooksLikeAppPassword
+            tokenLooksLikeAppPassword: token.count >= 40
         )
     }
 
-    private func cacheSession(_ session: SessionAuth) async {
-        await PiHoleSessionCache.shared.set(
-            PiHoleSessionCache.Session(sid: session.sid, csrf: session.csrf),
-            key: sessionCacheKey
-        )
-    }
-
-    private func invalidateCachedSession() async {
-        await PiHoleSessionCache.shared.remove(key: sessionCacheKey)
-    }
-
-    private func createAndCacheSessionAuth() async throws -> SessionAuth {
-        let session = try await createSessionAuth()
-        await cacheSession(session)
-        return session
-    }
-
-    /// Only unsupported session authentication permits another authentication mode.
-    private func sessionAuthIfPossible(forceRefresh: Bool = false) async throws -> SessionAuth? {
-        if !forceRefresh, let cached = await cachedSession() {
-            return cached
-        }
+    private func sessionAuth(key: String) async throws -> SessionAuth? {
+        if let cached = await PiHoleSessionCache.shared.get(key: key) { return cached }
         do {
-            return try await createAndCacheSessionAuth()
+            let session = try await createSessionAuth()
+            await PiHoleSessionCache.shared.set(session, key: key)
+            return session
         } catch let PiHoleError.invalidResponse(code, _, _, _) where [401, 403, 404, 405].contains(code ?? 0) {
             return nil
         }
-    }
-
-    private func isSessionUnauthorized(_ response: HTTPURLResponse) -> Bool {
-        response.statusCode == 401 || response.statusCode == 403
-    }
-
-    /// Sends a request using session auth, re-authing and retrying once if the server rejects the session.
-    private func sendRequestWithSessionRetry(
-        path: String,
-        queryItems: [URLQueryItem],
-        method: String = "GET",
-        jsonBody: [String: Any]? = nil
-    ) async throws -> (Data, HTTPURLResponse) {
-        guard let session = try await sessionAuthIfPossible() else {
-            let (data, response) = try await sendRequest(
-                path: path,
-                queryItems: queryItems,
-                authMode: .none,
-                method: method,
-                jsonBody: jsonBody
-            )
-            return (data, response)
-        }
-
-        let (data1, response1) = try await sendRequest(
-            path: path,
-            queryItems: queryItems,
-            authMode: .session(session),
-            method: method,
-            jsonBody: jsonBody
-        )
-
-        if !isSessionUnauthorized(response1) {
-            return (data1, response1)
-        }
-
-        // Session likely expired/invalid. Clear cache and try to re-auth once.
-        await invalidateCachedSession()
-        guard let refreshed = try await sessionAuthIfPossible(forceRefresh: true) else {
-            return (data1, response1)
-        }
-
-        let (data2, response2) = try await sendRequest(
-            path: path,
-            queryItems: queryItems,
-            authMode: .session(refreshed),
-            method: method,
-            jsonBody: jsonBody
-        )
-        return (data2, response2)
     }
 
     public init?(host: String, token: String, allowSelfSignedCert: Bool = false, session: URLSession? = nil) {
@@ -196,7 +104,6 @@ public struct PiHoleClient: Sendable {
         self.session = session
     }
 
-    /// Build and send a request with flexible auth modes (Bearer header, Token header, or query token).
     /// Build and send a request with flexible auth modes.
     private func sendRequest(
         path: String,
@@ -268,44 +175,16 @@ public struct PiHoleClient: Sendable {
         return (data, http)
     }
 
-    /// Legacy Pi-hole v5 `/admin/api.php` with auth query (used after v6 attempts fail).
-    private func requestLegacy(
-        queryItems: [URLQueryItem],
-        action: LegacyAction
-    ) async throws -> (Data, HTTPURLResponse) {
-        var lastError: PiHoleError = .invalidURL
-        do {
-            let (data, response) = try await sendRequest(
-                path: "admin/api.php", queryItems: queryItems, authMode: .queryToken)
-            if response.statusCode == 200 {
-                return (data, response)
-            }
-            lastError = .invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "admin/api.php",
-                diagnostics: legacyDiagnosticsIfNeeded(
-                    statusCode: response.statusCode,
-                    action: action
-                )
-            )
-            throw lastError
-        } catch let err as PiHoleError {
-            lastError = err
+    private func requestLegacy(_ item: URLQueryItem, action: BlockingRequest) async throws -> Data {
+        let (data, response) = try await sendRequest(
+            path: "admin/api.php", queryItems: [item], authMode: .queryToken)
+        guard response.statusCode == 200 else {
+            throw PiHoleError.invalidResponse(statusCode: response.statusCode, bodyPreview: nil,
+                endpoint: "admin/api.php", diagnostics: legacyDiagnosticsIfNeeded(
+                    statusCode: response.statusCode, action: action))
         }
-
-        throw lastError
+        return data
     }
-
-    // MARK: - Helpers
-
-    private static let bodyPreviewMaxLength = 300
-
-    private func bodyPreview(from data: Data) -> String? {
-        String(data: data, encoding: .utf8).map { String($0.prefix(Self.bodyPreviewMaxLength)) }
-    }
-
-    // MARK: - v6-first helpers
 
     private func decodeV6Status(from data: Data) -> Bool? {
         // Some Pi-hole builds return blocking/status as Bool; others as strings ("enabled"/"disabled").
@@ -345,116 +224,60 @@ public struct PiHoleClient: Sendable {
     }
 
     private func createSessionAuth() async throws -> SessionAuth {
-        let body = ["password": token]
-        let (data, response) = try await sendRequest(
-            path: "api/auth",
-            queryItems: [],
-            authMode: .none,
-            method: "POST",
-            jsonBody: body)
-        guard response.statusCode == 200 else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "api/auth",
-                diagnostics: nil
-            )
-        }
-        // Some Pi-hole v6 builds return the CSRF field as "csff" (server-side typo).
-        // We decode both and prefer "csff" when present for compatibility.
-        struct AuthSession: Decodable {
-            let valid: Bool?
-            let sid: String?
-            let csff: String?
-            let csrf: String?
-        }
-        struct AuthResponse: Decodable { let session: AuthSession }
-        guard let decoded = try? JSONDecoder().decode(AuthResponse.self, from: data),
-            let sid = decoded.session.sid
-        else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "api/auth",
-                diagnostics: nil
-            )
-        }
-        let csrf = decoded.session.csff ?? decoded.session.csrf
-        return SessionAuth(sid: sid, csrf: csrf)
-    }
-
-    /// Sends a v6 API request trying all auth modes: session first, then bearer/tokenHeader/queryToken.
-    /// Returns the response from the first auth mode that doesn't return 401/403.
-    /// If all modes return 401/403, throws the last auth error.
-    private func requestV6WithAuthFallback(
-        path: String,
-        queryItems: [URLQueryItem] = [],
-        method: String = "GET",
-        jsonBody: [String: Any]? = nil
-    ) async throws -> (Data, HTTPURLResponse) {
-        var lastAuthError: PiHoleError?
-
-        // Prefer session if available (works with app passwords), with one re-auth retry.
-        if try await sessionAuthIfPossible() != nil {
-            let (data, response) = try await sendRequestWithSessionRetry(
-                path: path, queryItems: queryItems, method: method, jsonBody: jsonBody)
-            if response.statusCode != 401 && response.statusCode != 403 {
-                return (data, response)
+        struct AuthResponse: Decodable {
+            struct Session: Decodable {
+                let valid: Bool?
+                let sid: String
+                let csff: String?
+                let csrf: String?
             }
-            lastAuthError = .invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: path,
-                diagnostics: nil
-            )
+            let session: Session
+        }
+        let (data, response) = try await sendRequest(path: "api/auth", queryItems: [],
+            authMode: .none, method: "POST", jsonBody: ["password": token])
+        guard response.statusCode == 200,
+              let session = try? JSONDecoder().decode(AuthResponse.self, from: data).session,
+              session.valid != false, !session.sid.isEmpty else {
+            throw PiHoleError.invalidResponse(statusCode: response.statusCode, bodyPreview: nil,
+                endpoint: "api/auth", diagnostics: nil)
+        }
+        return SessionAuth(sid: session.sid, csrf: session.csff ?? session.csrf)
+    }
+
+    /// Only a missing v6 endpoint permits a legacy request. Never replay a
+    /// mutation after a transport error or a malformed success response.
+    private func requestV6(_ path: String, body: [String: Any]? = nil) async throws -> Data? {
+        func send(_ mode: AuthMode) async throws -> (Data, HTTPURLResponse) {
+            try await sendRequest(path: path, queryItems: [], authMode: mode,
+                                  method: body == nil ? "GET" : "POST", jsonBody: body)
         }
 
-        // Fall back to other auth modes.
-        for mode in [AuthMode.bearer, .tokenHeader, .queryToken] {
-            let (data, response) = try await sendRequest(
-                path: path, queryItems: queryItems, authMode: mode, method: method, jsonBody: jsonBody)
-            if response.statusCode != 401 && response.statusCode != 403 {
-                return (data, response)
+        let key = sessionCacheKey
+        var response: (Data, HTTPURLResponse)?
+        for _ in 0..<2 {
+            guard let session = try await sessionAuth(key: key) else { break }
+            let result = try await send(.session(session))
+            if ![401, 403].contains(result.1.statusCode) {
+                response = result
+                break
             }
-            lastAuthError = .invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: path,
-                diagnostics: nil
-            )
+            await PiHoleSessionCache.shared.remove(key: key)
         }
-
-        throw lastAuthError ?? PiHoleError.invalidResponse(
-            statusCode: nil, bodyPreview: nil, endpoint: path, diagnostics: nil)
-    }
-
-    private func setBlockingV6(enabled: Bool, durationSeconds: Int? = nil) async throws {
-        let (data, response) = try await requestV6WithAuthFallback(
-            path: "api/dns/blocking", method: "POST",
-            jsonBody: ["blocking": enabled, "timer": durationSeconds.map { $0 as Any } ?? NSNull()])
-        guard response.statusCode == 200, decodeV6Status(from: data) == enabled else {
-            throw PiHoleError.invalidResponse(statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data), endpoint: "api/dns/blocking", diagnostics: nil)
+        if response == nil {
+            for mode in [AuthMode.bearer, .tokenHeader, .queryToken] {
+                let result = try await send(mode)
+                response = result
+                if ![401, 403].contains(result.1.statusCode) { break }
+            }
         }
-    }
-
-    private func fetchStatusV6() async throws -> Bool? {
-        let (data, response) = try await requestV6WithAuthFallback(path: "api/dns/blocking")
-        guard response.statusCode == 200 else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "api/dns/blocking",
-                diagnostics: nil
-            )
+        guard let (data, http) = response else { throw PiHoleError.notConfigured }
+        switch http.statusCode {
+        case 200: return data
+        case 404: return nil
+        default:
+            throw PiHoleError.invalidResponse(statusCode: http.statusCode, bodyPreview: nil,
+                                              endpoint: path, diagnostics: nil)
         }
-        if let status = decodeV6Status(from: data) { return status }
-        throw PiHoleError.invalidResponse(
-            statusCode: response.statusCode,
-            bodyPreview: bodyPreview(from: data),
-            endpoint: "api/dns/blocking",
-            diagnostics: nil
-        )
     }
 
     private static nonisolated(unsafe) var selfSignedSessions: [String: URLSession] = [:]
@@ -477,141 +300,85 @@ public struct PiHoleClient: Sendable {
     }
 
     public func fetchStatus(allowLegacyFallback: Bool = true) async throws -> Bool {
-        // v6 first
-        do {
-            if let v6 = try await fetchStatusV6() {
-                return v6
-            }
-        } catch let err as PiHoleError {
-            // Only fall back to legacy if v6 endpoint is missing (404). Otherwise surface the v6 error.
-            if !allowLegacyFallback { throw err }
-            if case .invalidResponse(let statusCode, _, _, _) = err, statusCode == 404 {
-                // Only fall back to legacy when v6 endpoints are missing.
-            } else {
-                throw err
-            }
-        }
-
-        // Legacy v5 fallback
-        let (data, response) = try await requestLegacy(
-            queryItems: [
-                URLQueryItem(name: "status", value: nil)
-            ],
-            action: .statusRefresh
-        )
-        struct StatusResponse: Decodable { let status: String }
-        do {
-            let decoded = try JSONDecoder().decode(StatusResponse.self, from: data)
-            return decoded.status.lowercased() == "enabled"
-        } catch {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "admin/api.php",
-                diagnostics: legacyDiagnosticsIfNeeded(
-                    statusCode: response.statusCode,
-                    action: .statusRefresh
-                )
-            )
-        }
+        try await blocking(.status, allowLegacyFallback: allowLegacyFallback)
     }
 
     public func enableBlocking() async throws {
-        // v6 first; only fall back to legacy on 404 (endpoint missing)
-        do {
-            try await setBlockingV6(enabled: true)
-            return
-        } catch let err as PiHoleError {
-            if case .invalidResponse(let statusCode, _, _, _) = err, statusCode == 404 {
-                // v6 endpoint missing, fall through to legacy
-            } else {
-                throw err
-            }
-        }
-
-        // Legacy v5 fallback
-        let (data, response) = try await requestLegacy(
-            queryItems: [
-                URLQueryItem(name: "enable", value: nil)
-            ],
-            action: .enableBlocking
-        )
-        struct Status: Decodable { let status: String }
-        guard response.statusCode == 200,
-              let confirmation = try? JSONDecoder().decode(Status.self, from: data),
-              confirmation.status.lowercased() == "enabled" else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: nil,
-                endpoint: "admin/api.php",
-                diagnostics: legacyDiagnosticsIfNeeded(
-                    statusCode: response.statusCode,
-                    action: .enableBlocking
-                )
-            )
-        }
+        _ = try await blocking(.resume)
     }
 
     public func disableBlocking(durationSeconds: Int? = nil) async throws {
-        // v6 first; only fall back to legacy on 404 (endpoint missing)
-        do {
-            try await setBlockingV6(enabled: false, durationSeconds: durationSeconds)
-            return
-        } catch let err as PiHoleError {
-            if case .invalidResponse(let statusCode, _, _, _) = err, statusCode == 404 {
-                // v6 endpoint missing, fall through to legacy
-            } else {
-                throw err
-            }
-        }
-
-        // Legacy v5 fallback
-        var items: [URLQueryItem]
-        if let seconds = durationSeconds {
-            items = [URLQueryItem(name: "disable", value: "\(seconds)")]
-        } else {
-            items = [URLQueryItem(name: "disable", value: nil)]
-        }
-        let (data, response) = try await requestLegacy(queryItems: items, action: .disableBlocking)
-        struct Status: Decodable { let status: String }
-        guard response.statusCode == 200,
-              let confirmation = try? JSONDecoder().decode(Status.self, from: data),
-              confirmation.status.lowercased() == "disabled" else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: nil,
-                endpoint: "admin/api.php",
-                diagnostics: legacyDiagnosticsIfNeeded(
-                    statusCode: response.statusCode,
-                    action: .disableBlocking
-                )
-            )
-        }
+        _ = try await blocking(.pause(seconds: durationSeconds))
     }
-    public func fetchSummary() async throws -> PiHoleSummary {
-        // v6 first
-        do {
-            return try await fetchSummaryV6()
-        } catch let err as PiHoleError {
-            if case .invalidResponse(let statusCode, _, _, _) = err, statusCode == 404 {
-                // v6 endpoint missing, fall through to legacy
-            } else {
-                throw err
-            }
+
+    public func blocking(_ request: BlockingRequest) async throws -> Bool {
+        try await blocking(request, allowLegacyFallback: true)
+    }
+
+    private func blocking(_ action: BlockingRequest, allowLegacyFallback: Bool) async throws -> Bool {
+        let expected: Bool?
+        let legacy: URLQueryItem
+        let seconds: Int?
+        switch action {
+        case .status:
+            expected = nil
+            seconds = nil
+            legacy = URLQueryItem(name: "status", value: nil)
+        case .resume:
+            expected = true
+            seconds = nil
+            legacy = URLQueryItem(name: "enable", value: nil)
+        case .pause(let duration):
+            if let duration, duration <= 0 { throw PiHoleError.notConfigured }
+            expected = false
+            seconds = duration
+            legacy = URLQueryItem(name: "disable", value: duration.map(String.init))
         }
 
-        // Legacy v5 fallback
-        let (data, response) = try await requestLegacy(
-            queryItems: [URLQueryItem(name: "summaryRaw", value: nil)],
-            action: .statusRefresh
-        )
-        guard response.statusCode == 200 else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "admin/api.php",
-                diagnostics: nil
-            )
+        let path = "api/dns/blocking"
+        let body: [String: Any]? = expected.map {
+            ["blocking": $0, "timer": seconds.map { $0 as Any } ?? NSNull()]
+        }
+        let enabled: Bool?
+        let endpoint: String
+        if let data = try await requestV6(path, body: body) {
+            endpoint = path
+            enabled = decodeV6Status(from: data)
+        } else {
+            guard allowLegacyFallback else {
+                throw PiHoleError.invalidResponse(statusCode: 404, bodyPreview: nil, endpoint: path, diagnostics: nil)
+            }
+            endpoint = "admin/api.php"
+            let data = try await requestLegacy(legacy, action: action)
+            struct Status: Decodable { let status: String }
+            switch try? JSONDecoder().decode(Status.self, from: data).status.lowercased() {
+            case "enabled": enabled = true
+            case "disabled": enabled = false
+            default: enabled = nil
+            }
+        }
+        guard let enabled, expected == nil || enabled == expected else {
+            throw PiHoleError.invalidResponse(statusCode: 200, bodyPreview: nil, endpoint: endpoint, diagnostics: nil)
+        }
+        return enabled
+    }
+
+    public func fetchSummary() async throws -> PiHoleSummary {
+        let path = "api/stats/summary"
+        if let data = try await requestV6(path) {
+            struct Summary: Decodable {
+                struct Queries: Decodable {
+                    let total: Int
+                    let blocked: Int
+                    let percent_blocked: Double
+                }
+                let queries: Queries
+            }
+            guard let queries = try? JSONDecoder().decode(Summary.self, from: data).queries else {
+                throw PiHoleError.invalidResponse(statusCode: 200, bodyPreview: nil, endpoint: path, diagnostics: nil)
+            }
+            return PiHoleSummary(queriesToday: queries.total, blockedToday: queries.blocked,
+                                 blockPercentage: queries.percent_blocked)
         }
 
         struct LegacySummary: Decodable {
@@ -619,58 +386,12 @@ public struct PiHoleClient: Sendable {
             let ads_blocked_today: Int
             let ads_percentage_today: Double
         }
-
-        guard let decoded = try? JSONDecoder().decode(LegacySummary.self, from: data) else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "admin/api.php",
-                diagnostics: nil
-            )
+        let data = try await requestLegacy(URLQueryItem(name: "summaryRaw", value: nil), action: .status)
+        guard let summary = try? JSONDecoder().decode(LegacySummary.self, from: data) else {
+            throw PiHoleError.invalidResponse(statusCode: 200, bodyPreview: nil, endpoint: "admin/api.php", diagnostics: nil)
         }
-
-        return PiHoleSummary(
-            queriesToday: decoded.dns_queries_today,
-            blockedToday: decoded.ads_blocked_today,
-            blockPercentage: decoded.ads_percentage_today
-        )
-    }
-
-    private func fetchSummaryV6() async throws -> PiHoleSummary {
-        let (data, response) = try await requestV6WithAuthFallback(path: "api/stats/summary")
-        guard response.statusCode == 200 else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "api/stats/summary",
-                diagnostics: nil
-            )
-        }
-
-        struct V6Queries: Decodable {
-            let total: Int
-            let blocked: Int
-            let percent_blocked: Double
-        }
-        struct V6Summary: Decodable {
-            let queries: V6Queries?
-        }
-
-        guard let decoded = try? JSONDecoder().decode(V6Summary.self, from: data),
-              let queries = decoded.queries else {
-            throw PiHoleError.invalidResponse(
-                statusCode: response.statusCode,
-                bodyPreview: bodyPreview(from: data),
-                endpoint: "api/stats/summary",
-                diagnostics: nil
-            )
-        }
-
-        return PiHoleSummary(
-            queriesToday: queries.total,
-            blockedToday: queries.blocked,
-            blockPercentage: queries.percent_blocked
-        )
+        return PiHoleSummary(queriesToday: summary.dns_queries_today, blockedToday: summary.ads_blocked_today,
+                             blockPercentage: summary.ads_percentage_today)
     }
 }
 

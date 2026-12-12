@@ -22,7 +22,7 @@ public enum BlockingState: Equatable, Sendable {
 
 extension PiHoleWidgetStatus {
     public func state(at date: Date) -> BlockingState {
-        guard issue == nil, let updatedAt, date.timeIntervalSince(updatedAt) < 20 * 60 else { return .unavailable }
+        guard let expiresAt, date < expiresAt else { return .unavailable }
         return BlockingState(enabled: isBlockingEnabled)
     }
 }

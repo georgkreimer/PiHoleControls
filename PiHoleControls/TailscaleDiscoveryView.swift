@@ -31,16 +31,12 @@ struct TailscaleDiscoveryView: View {
                 .foregroundStyle(.secondary)
 
             HStack {
-                Button(isLoading ? "Reading..." : "Find Devices") {
-                    selectedDeviceID = nil
-                    selectedAddress = ""
-                    status = nil
-                    failure = nil
+                Button("Find Devices") {
                     isLoading = true
                     requestID = UUID()
                 }
                 .disabled(isLoading)
-                if isLoading { ProgressView().controlSize(.small) }
+                if isLoading { Text("Reading...").foregroundStyle(.secondary) }
             }
 
             if let failure {
@@ -74,7 +70,10 @@ struct TailscaleDiscoveryView: View {
                             deviceRow(device)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 190)
+                }
+                .frame(height: 190)
+                .scrollBounceBehavior(.basedOnSize)
+                .disabled(isLoading)
             }
 
             if let selectedDevice {
@@ -86,6 +85,7 @@ struct TailscaleDiscoveryView: View {
                     }
                     .labelsHidden().frame(maxWidth: .infinity)
                 }
+                .disabled(isLoading)
                 if let suggestion { Text(suggestion).textSelection(.enabled).font(.callout.monospaced()) }
                 else { Text("A safe pairing URL could not be constructed from the configured HTTP(S) address.").foregroundStyle(.red) }
                 Text("Confirm Pi-hole runs on this device. Connectivity is not tested; HTTPS still needs a valid certificate.")
@@ -107,9 +107,21 @@ struct TailscaleDiscoveryView: View {
         .task(id: requestID) {
             guard requestID != nil else { return }
             defer { isLoading = false }
-            do { status = try await TailscaleDiscovery().discover() }
-            catch is CancellationError { }
-            catch { failure = error.localizedDescription }
+            // Replace the previous results in one update instead of collapsing
+            // the list and expanding it again on every refresh.
+            do {
+                let result = try await TailscaleDiscovery().discover()
+                try Task.checkCancellation()
+                status = result
+                failure = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                status = nil
+                failure = error.localizedDescription
+            }
+            selectedDeviceID = nil
+            selectedAddress = ""
         }
         .onChange(of: host) {
             requestID = nil

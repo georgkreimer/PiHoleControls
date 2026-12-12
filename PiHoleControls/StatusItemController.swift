@@ -59,6 +59,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func showPopover(relativeTo bounds: NSRect, of anchor: NSView) {
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if popover.contentViewController == nil {
             popover.contentViewController = NSHostingController(rootView: ContentView()
                 .environmentObject(store)

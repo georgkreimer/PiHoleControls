@@ -24,13 +24,13 @@ struct PiHoleControlsiOSApp: App {
 }
 
 struct ContentView: View {
-    private let configurations: ServerConfigurationStore
-    @State private var servers: [ServerConfiguration] = []
+    private let configurations = PiHoleWidgetRuntime.configurations
+    @State private var servers = PiHoleWidgetRuntime.configurations.servers
     @State private var showScanner = false
     @State private var pending: PairingConfiguration?
     @State private var pairingReview: PairingReview?
     @State private var errorMessage: String?
-    @State private var selectedServerID: UUID?
+    @State private var selectedServerID = PiHoleWidgetRuntime.store.preferredServerID
     @State private var showSettings = false
     @State private var scanAfterSettings = false
     @State private var configurationRevision = 0
@@ -41,9 +41,6 @@ struct ContentView: View {
         let pairing: PairingConfiguration
     }
 
-    init() {
-        configurations = PiHoleWidgetRuntime.configurations
-    }
 
     private var selectedServer: ServerConfiguration? {
         servers.first { $0.id == selectedServerID } ?? servers.first
@@ -76,7 +73,7 @@ struct ContentView: View {
             .toolbar {
                 if servers.count > 1, let server = selectedServer {
                     ToolbarItem(placement: .principal) {
-                        Picker("Server", selection: Binding(get: { server.id }, set: { selectedServerID = $0 })) {
+                        Picker("Server", selection: Binding(get: { server.id }, set: { select($0) })) {
                             ForEach(servers) { Text($0.name).tag($0.id) }
                         }
                         .pickerStyle(.menu).font(.headline)
@@ -86,17 +83,9 @@ struct ContentView: View {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
             }
-            .onAppear { reloadServers() }
             .sheet(item: $newServer) { server in
                 ServerEditorView(server: server, isExisting: false, configurations: configurations,
-                    onSaved: { saved in
-                        selectedServerID = saved.id
-                        reloadServers()
-                    }, onDeleted: { _ in })
-            }
-            .onChange(of: selectedServerID) { _, id in
-                PiHoleWidgetRuntime.store.preferredServerID = id
-                WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind)
+                    onSaved: { reloadServers(selecting: $0.id) }, onDeleted: { _ in })
             }
             .sheet(isPresented: $showSettings, onDismiss: {
                 if scanAfterSettings {
@@ -105,8 +94,7 @@ struct ContentView: View {
                 }
             }) {
                 ServerSettingsView(servers: servers, configurations: configurations, onSaved: { server in
-                    selectedServerID = server.id
-                    reloadServers()
+                    reloadServers(selecting: server.id)
                 }, onDeleted: { server in
                     configurations.delete(server.id)
                     PiHoleWidgetRuntime.store.removeStatus(for: server.id)
@@ -155,8 +143,7 @@ struct ContentView: View {
             try configurations.saveToken(pairing.token, for: server)
             if configurations.servers.contains(where: { $0.id == server.id }) { configurations.update(server) }
             else { configurations.add(server) }
-            selectedServerID = server.id
-            reloadServers()
+            reloadServers(selecting: server.id)
             pairingReview = nil
         } catch {
             pairingReview = nil
@@ -164,13 +151,15 @@ struct ContentView: View {
         }
     }
 
-    private func reloadServers() {
+    private func reloadServers(selecting id: UUID? = nil) {
         servers = configurations.servers
-        if !servers.contains(where: { $0.id == selectedServerID }) {
-            selectedServerID = servers.first?.id
-        }
         configurationRevision += 1
-        PiHoleWidgetRuntime.store.preferredServerID = selectedServerID
+        select(id ?? selectedServer?.id)
+    }
+
+    private func select(_ id: UUID?) {
+        selectedServerID = id
+        PiHoleWidgetRuntime.store.preferredServerID = id
         WidgetCenter.shared.reloadTimelines(ofKind: PiHoleShared.widgetKind)
     }
 }

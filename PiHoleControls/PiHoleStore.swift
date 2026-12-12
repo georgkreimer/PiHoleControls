@@ -26,7 +26,7 @@ final class PiHoleStore: ObservableObject {
     }
 
     // Token with Keychain backing
-    @Published var token: String = "" {
+    @Published var token: String {
         didSet {
             if oldValue != token {
                 configurationDidChange()
@@ -41,11 +41,11 @@ final class PiHoleStore: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var lastError: String?
     @Published var remainingDisableSeconds: Int?
-    @Published var isNetworkAvailable: Bool = true
+    private var isNetworkAvailable = true
 
     // Auto refresh
     private var refreshTask: Task<Void, Never>?
-    private var followUpRefreshTask: Task<Void, Never>?
+    private var operation: Task<Void, Never>?
     private var countdownTimer: Timer?
     private var disableDeadline: Date?
     private let refreshIntervalSeconds: TimeInterval = 20
@@ -66,7 +66,12 @@ final class PiHoleStore: ObservableObject {
     private let now: () -> Date
     private var configurationID = UUID()
 
-    var isConfigured: Bool { !host.isEmpty && !token.isEmpty }
+    private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedToken: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isConfigured: Bool { !trimmedHost.isEmpty && !trimmedToken.isEmpty }
+    var primaryAction: BlockingRequest {
+        .primaryAction(enabled: isBlockingEnabled, pauseSeconds: defaultDisableMinutes == 0 ? nil : defaultDisableMinutes * 60)
+    }
     var preferences: UserDefaults { defaults }
 
     /// Default client factory that creates real PiHoleClient instances
@@ -85,15 +90,23 @@ final class PiHoleStore: ObservableObject {
         self.now = now
         host = defaults.string(forKey: "piholeHost") ?? ""
         allowSelfSignedCert = defaults.bool(forKey: "allowSelfSignedCert")
-        defaultDisableMinutes = defaults.object(forKey: "defaultDisableMinutes") as? Int ?? 5
+        let minutes = defaults.object(forKey: "defaultDisableMinutes") as? Int ?? 5
+        defaultDisableMinutes = Self.pauseMinutes.contains(minutes) ? minutes : 5
 
-        // Load token from Keychain on init
-        if let savedToken = tokenStorage.load() {
-            token = savedToken
+        let legacyKey = "piholeToken"
+        var saved = tokenStorage.load()
+        if saved == nil, let legacy = defaults.string(forKey: legacyKey), !legacy.isEmpty {
+            do {
+                try tokenStorage.save(legacy)
+                saved = legacy
+            } catch {
+                // Keep the legacy value for a later migration attempt.
+                lastError = "Could not move the API token to Keychain."
+            }
         }
-
-        // Migrate from old AppStorage if exists
-        migrateTokenFromAppStorage()
+        if saved != nil { defaults.removeObject(forKey: legacyKey) }
+        // Loading a credential is not an edit. Do not trigger the saving observer.
+        _token = Published(initialValue: saved ?? "")
 
         // Start network monitoring
         if monitorNetwork { startNetworkMonitoring() }
@@ -103,32 +116,12 @@ final class PiHoleStore: ObservableObject {
         networkMonitor.cancel()
     }
 
-    // MARK: - Token Migration
-
-    private func migrateTokenFromAppStorage() {
-        // Skip if Keychain already has a token (already migrated or set via UI)
-        if tokenStorage.load() != nil {
-            // Clean up old AppStorage key if it exists
-            defaults.removeObject(forKey: "piholeToken")
-            return
-        }
-
-        let oldTokenKey = "piholeToken"
-        if let oldToken = defaults.string(forKey: oldTokenKey), !oldToken.isEmpty {
-            // Save to Keychain first, only remove from UserDefaults if save succeeds
-            do {
-                try tokenStorage.save(oldToken)
-                token = oldToken
-                defaults.removeObject(forKey: oldTokenKey)
-            } catch {
-                // Migration failed - keep old token in UserDefaults for next attempt
-            }
-        }
-    }
+    static let pauseMinutes = [5, 30, 60, 0] // Zero is the saved "until resumed" option.
 
     private func configurationDidChange() {
         configurationID = UUID()
-        followUpRefreshTask?.cancel()
+        operation?.cancel()
+        operation = nil
         stopDisableCountdown()
         isBlockingEnabled = nil
         isLoading = false
@@ -163,37 +156,8 @@ final class PiHoleStore: ObservableObject {
         }
     }
 
-    // MARK: - Menu bar helpers
-
-    var menuBarTitle: String {
-        if isLoading { return "" }
-        switch isBlockingEnabled {
-        case .some(true):
-            return ""
-        case .some(false):
-            if let remaining = remainingDisableSeconds, remaining > 0 {
-                let min = remaining / 60
-                let sec = remaining % 60
-                return String(format: "%d:%02d", min, sec)
-            }
-            return ""
-        case .none:
-            return ""
-        }
-    }
-
-    var menuBarIconSystemName: String {
-        if isLoading { return "arrow.triangle.2.circlepath" }
-        guard let enabled = isBlockingEnabled else { return "questionmark.circle" }
-        return enabled ? "shield.lefthalf.filled" : "shield.slash"
-    }
-
-    // MARK: - Client factory
-
     private func makeClient() -> (any PiHoleClientProtocol)? {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        return makeClientFn(trimmedHost, trimmedToken, allowSelfSignedCert)
+        makeClientFn(trimmedHost, trimmedToken, allowSelfSignedCert)
     }
 
     // MARK: - Connection test (used by settings UI)
@@ -204,16 +168,14 @@ final class PiHoleStore: ObservableObject {
     }
 
     func testConnection() async -> ConnectionTestResult {
-        let sanitizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sanitizedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if sanitizedHost != host { host = sanitizedHost }
-        if sanitizedToken != token { token = sanitizedToken }
+        if host != trimmedHost { host = trimmedHost }
+        if token != trimmedToken { token = trimmedToken }
 
         guard let client = makeClient() else {
             return .failure("Enter a valid host and API token first.")
         }
         do {
-            _ = try await client.fetchStatus(allowLegacyFallback: true)
+            _ = try await client.blocking(.status)
             return .success
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -221,185 +183,69 @@ final class PiHoleStore: ObservableObject {
         }
     }
 
-    var isHttpHost: Bool {
-        host.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .hasPrefix("http://")
-    }
-
-    // MARK: - Public operations (fire-and-forget wrappers for UI)
+    // MARK: - Blocking
 
     @discardableResult
-    func toggleBlocking() -> Task<Void, Never>? {
+    func toggleBlocking() -> Task<Void, Never>? { perform(primaryAction) }
+
+    @discardableResult
+    func refreshStatus() -> Task<Void, Never>? { perform(.status) }
+
+    @discardableResult
+    func perform(_ request: BlockingRequest) -> Task<Void, Never>? {
         guard !isLoading else { return nil }
-        if isBlockingEnabled == true {
-            return disableBlocking(durationSeconds: defaultDisableMinutes > 0 ? defaultDisableMinutes * 60 : nil)
-        } else if isBlockingEnabled == false {
-            return enableBlocking()
-        } else {
-            return refreshStatus()
-        }
-    }
-
-    @discardableResult
-    func enableBlocking() -> Task<Void, Never> {
-        Task { await enableBlockingAsync() }
-    }
-
-    @discardableResult
-    func disableBlocking(durationSeconds: Int? = nil) -> Task<Void, Never> {
-        Task { await disableBlockingAsync(durationSeconds: durationSeconds) }
-    }
-
-    @discardableResult
-    func refreshStatus() -> Task<Void, Never> {
-        Task { await refreshStatusAsync() }
-    }
-
-    // MARK: - Async implementations with retry
-
-    private func setLoading(_ loading: Bool) {
-        isLoading = loading
-        if loading { lastError = nil }
-    }
-
-    private func requireClientOrFail() -> (any PiHoleClientProtocol)? {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if trimmedHost.isEmpty && trimmedToken.isEmpty {
-            lastError = "Enter host and API token in Settings first."
-            return nil
-        }
-        if trimmedHost.isEmpty {
-            lastError = "Enter host in Settings first."
-            return nil
-        }
-        if trimmedToken.isEmpty {
-            lastError = "Enter API token in Settings first."
+        guard isConfigured, let client = makeClient() else {
+            lastError = "Enter a valid host and API token in Settings."
             return nil
         }
 
-        guard let client = makeClient() else {
-            lastError = "Invalid host. Include http:// or https:// and avoid extra paths."
-            return nil
+        // Reserve the operation synchronously, before another click or settings edit.
+        let context = configurationID
+        isLoading = true
+        lastError = nil
+        operation = Task {
+            defer {
+                if context == configurationID {
+                    isLoading = false
+                    operation = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                let enabled = try await send(request, to: client)
+                guard context == configurationID else { return }
+                isBlockingEnabled = enabled
+                let deadline = request.deadline(afterConfirmation: enabled, at: now(), previous: disableDeadline)
+                if deadline != disableDeadline { setCountdown(deadline) }
+            } catch {
+                guard context == configurationID, !Task.isCancelled else { return }
+                isBlockingEnabled = nil
+                stopDisableCountdown()
+                lastError = error.localizedDescription
+            }
         }
-        return client
+        return operation
     }
 
-    /// Execute an async operation with exponential backoff retry
-    private func withRetry<T>(
-        maxAttempts: Int = 3,
-        operation: @escaping () async throws -> T
-    ) async throws -> T {
-        var lastError: Error?
-        
-        for attempt in 0..<maxAttempts {
+    private func send(_ request: BlockingRequest, to client: any PiHoleClientProtocol) async throws -> Bool {
+        // Only reads can be repeated after an ambiguous failure. A second pause
+        // could restart the server timer even if the original response was lost.
+        var retries = 0
+        while true {
             try Task.checkCancellation()
             do {
-                return try await operation()
+                return try await client.blocking(request)
             } catch {
-                lastError = error
-                
-                // Don't retry on configuration errors or if cancelled
-                if error is CancellationError { throw error }
-                if (error as? URLError)?.code == .cancelled { throw error }
-                if case PiHoleClient.PiHoleError.notConfigured = error { throw error }
-                if let apiError = error as? PiHoleClient.PiHoleError, apiError.isLegacyServerError {
-                    throw error
-                }
-                
-                // Last attempt, don't sleep
-                if attempt == maxAttempts - 1 { break }
-                
-                // Exponential backoff: 1s, 2s, 4s...
-                let delay = baseRetryDelay * pow(2.0, Double(attempt))
-                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard request == .status, retries < 2, !Task.isCancelled else { throw error }
+                if let api = error as? PiHoleClient.PiHoleError {
+                    guard case .invalidResponse(let code?, _, _, _) = api, code >= 500,
+                          !api.isLegacyServerError else { throw error }
+                } else if let url = error as? URLError {
+                    guard [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(url.code) else { throw error }
+                } else { throw error }
+                retries += 1
+                try await Task.sleep(for: .seconds(baseRetryDelay * Double(retries)))
             }
-        }
-        
-        throw lastError ?? PiHoleClient.PiHoleError.invalidURL
-    }
-
-    func refreshStatusAsync() async {
-        guard !isLoading else { return }
-        guard let client = requireClientOrFail() else { return }
-        let context = configurationID
-        setLoading(true)
-        defer { if context == configurationID { setLoading(false) } }
-
-        do {
-            let enabled = try await withRetry {
-                guard context == self.configurationID else { throw CancellationError() }
-                return try await client.fetchStatus()
-            }
-            guard context == configurationID else { return }
-            isBlockingEnabled = enabled
-            lastError = nil
-            // If enabled, stop countdown; if disabled and we don't know remaining time, leave as is.
-            if enabled { stopDisableCountdown() }
-        } catch {
-            guard context == configurationID, !Task.isCancelled else { return }
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        }
-    }
-
-    func enableBlockingAsync() async {
-        guard !isLoading else { return }
-        guard let client = requireClientOrFail() else { return }
-        let context = configurationID
-        setLoading(true)
-        defer { if context == configurationID { setLoading(false) } }
-        do {
-            try await withRetry {
-                guard context == self.configurationID else { throw CancellationError() }
-                try await client.enableBlocking()
-            }
-            guard context == configurationID else { return }
-            isBlockingEnabled = true
-            lastError = nil
-            stopDisableCountdown()
-            // Refresh after a brief delay to ensure status reflects server state.
-            scheduleFollowUpRefresh()
-        } catch {
-            guard context == configurationID, !Task.isCancelled else { return }
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        }
-    }
-
-    func disableBlockingAsync(durationSeconds: Int?) async {
-        guard !isLoading else { return }
-        guard let client = requireClientOrFail() else { return }
-        let context = configurationID
-        setLoading(true)
-        defer { if context == configurationID { setLoading(false) } }
-        do {
-            try await withRetry {
-                guard context == self.configurationID else { throw CancellationError() }
-                try await client.disableBlocking(durationSeconds: durationSeconds)
-            }
-            guard context == configurationID else { return }
-            isBlockingEnabled = false
-            lastError = nil
-            if let seconds = durationSeconds {
-                startDisableCountdown(from: seconds)
-            } else {
-                remainingDisableSeconds = nil
-                stopDisableCountdown()
-            }
-            scheduleFollowUpRefresh()
-        } catch {
-            guard context == configurationID, !Task.isCancelled else { return }
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        }
-    }
-
-    private func scheduleFollowUpRefresh() {
-        followUpRefreshTask?.cancel()
-        followUpRefreshTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 800_000_000) // 0.8s
-            guard let self, !Task.isCancelled else { return }
-            await self.refreshStatusAsync()
         }
     }
 
@@ -410,7 +256,7 @@ final class PiHoleStore: ObservableObject {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                await self.refreshStatusAsync()
+                await self.refreshStatus()?.value
                 try? await Task.sleep(nanoseconds: UInt64(self.refreshIntervalSeconds * 1_000_000_000))
             }
         }
@@ -419,20 +265,17 @@ final class PiHoleStore: ObservableObject {
     func stopAutoRefresh() {
         refreshTask?.cancel()
         refreshTask = nil
+        networkDebounceTask?.cancel()
     }
 
     // MARK: - Disable countdown
 
-    private func startDisableCountdown(from seconds: Int) {
+    private func setCountdown(_ deadline: Date?) {
         stopDisableCountdown()
-        let clampedSeconds = max(0, seconds)
-        remainingDisableSeconds = clampedSeconds
-        disableDeadline = now().addingTimeInterval(TimeInterval(clampedSeconds))
-
-        guard clampedSeconds > 0 else {
-            handleDisableCountdownFinished()
-            return
-        }
+        guard let deadline else { return }
+        disableDeadline = deadline
+        updateDisableCountdown()
+        guard disableDeadline != nil else { return }
 
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {

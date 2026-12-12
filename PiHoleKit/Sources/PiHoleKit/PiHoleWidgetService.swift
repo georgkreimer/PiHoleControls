@@ -42,19 +42,17 @@ public final class PiHoleWidgetService {
         let capturedGeneration = generation
         guard let credential = token(server), !credential.isEmpty,
               let client = clientFactory(server, credential) else {
-            return recordFailure(server, issue: .credentialUnavailable)
+            return store.recordFailure(server, issue: .credentialUnavailable)
         }
         do {
-            let enabled = try await bounded { try await client.fetchStatus() }
+            let enabled = try await bounded { try await client.blocking(.status) }
             guard store.server(id: server.id) == server, token(server) == credential else { return nil }
             guard generation == capturedGeneration else { return store.status(for: server) }
-            let status = PiHoleWidgetStatus(server: server, isBlockingEnabled: enabled, updatedAt: now())
-            store.save(status)
-            return status
+            return store.record(.status, enabled: enabled, server: server, at: now())
         } catch {
-            guard store.server(id: server.id) == server else { return nil }
+            guard store.server(id: server.id) == server, token(server) == credential else { return nil }
             guard !Task.isCancelled, generation == capturedGeneration else { return store.status(for: server) }
-            return recordFailure(server, issue: .unreachable)
+            return store.recordFailure(server, issue: .unreachable)
         }
     }
 
@@ -63,40 +61,28 @@ public final class PiHoleWidgetService {
         guard let server = store.server(id: serverID) else { throw Failure.missingServer }
         guard let credential = token(server), !credential.isEmpty,
               let client = clientFactory(server, credential) else {
-            _ = recordFailure(server, issue: .credentialUnavailable)
+            _ = store.recordFailure(server, issue: .credentialUnavailable)
             throw Failure.missingCredential
         }
         actionInProgress = true
         generation = UUID()
         defer { actionInProgress = false }
-        let seconds = store.defaultPauseSeconds
+        let request: BlockingRequest = action == .pause ? .pause(seconds: store.defaultPauseSeconds) : .resume
         do {
-            let enabled = try await bounded {
-                switch action {
-                case .pause: try await client.disableBlocking(durationSeconds: seconds)
-                case .resume: try await client.enableBlocking()
-                }
-                return try await client.fetchStatus()
-            }
+            let enabled = try await bounded { try await client.blocking(request) }
             guard store.server(id: server.id) == server, token(server) == credential else {
                 throw Failure.configurationChanged
             }
-            store.save(PiHoleWidgetStatus(server: server, isBlockingEnabled: enabled, updatedAt: now()))
+            store.record(request, enabled: enabled, server: server, at: now())
         } catch {
             // A timeout can occur after Pi-hole accepted the mutation. Never
             // infer success or retry a pause, which could extend its duration.
-            if store.server(id: server.id) == server { _ = recordFailure(server, issue: .unreachable) }
+            if store.server(id: server.id) == server, token(server) == credential {
+                store.recordFailure(server, issue: .unreachable)
+            }
             if let failure = error as? Failure { throw failure }
             throw Failure.unavailable
         }
-    }
-
-    private func recordFailure(_ server: ServerConfiguration, issue: PiHoleWidgetStatus.Issue) -> PiHoleWidgetStatus {
-        let cached = store.status(for: server)
-        let status = PiHoleWidgetStatus(server: server, isBlockingEnabled: cached?.isBlockingEnabled,
-                                       updatedAt: cached?.updatedAt, issue: issue)
-        store.save(status)
-        return status
     }
 
     private func bounded<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
